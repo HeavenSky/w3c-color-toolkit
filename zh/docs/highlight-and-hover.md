@@ -48,6 +48,8 @@
 | `advanced.highlight.hexAlphaOrder`                | 8 位 hex 按 `#RRGGBBAA`（`rgba`）还是 `#AARRGGBB`（`argb`）解读                                                                                          |
 | `advanced.highlight.maxMatchesPerDocument`        | 单个文档高亮到这个数量就停止；嵌套颜色分别计数，所以 `var(--a, #fff)` 算两个                                                                             |
 
+`advanced.highlight.hexAlphaOrder` 同时作用于独立的 8 位 Hex 和颜色函数内的 8 位 Hex。悬停行、转换和取色器也按同一顺序生成 8 位 Hex：使用 `argb` 时，半透明红色写作 `#80ff0000`；使用默认的 `rgba` 时，写作 `#ff000080`。3 位、4 位和 6 位 Hex 的解读方式不变。
+
 ## 调整悬停显示的内容
 
 悬停按 `fields.enabled` 的顺序列出各行：默认依次是预览色块、原文、每种 CSS 格式各一行、`hsv` 与 `cmyk`，最后是规范层级和解析提示。以 `oklch(70% 0.2 30)` 为例，前几行是：

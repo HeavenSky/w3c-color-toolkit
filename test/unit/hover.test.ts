@@ -117,11 +117,15 @@ describe("previewSvgDataUri", () => {
 	});
 
 	it("不安全的颜色串被拒绝", async () => {
-		const { previewSvgDataUri, isSafeCssColor } = await import(
-			"../../src/features/info/info-renderer.js"
-		);
+		const { previewSvgDataUri, isSafeCssColor } =
+			await import("../../src/features/info/info-renderer.js");
 		expect(isSafeCssColor(`rgba(0, 0, 0, 1); url(javascript:x)`)).toBe(false);
-		expect(previewSvgDataUri(`rgba(0, 0, 0, 1); url(javascript:x)`, { size: "small", shape: "square" })).toBeUndefined();
+		expect(
+			previewSvgDataUri(`rgba(0, 0, 0, 1); url(javascript:x)`, {
+				size: "small",
+				shape: "square",
+			})
+		).toBeUndefined();
 	});
 });
 
@@ -188,10 +192,10 @@ describe("Hover 的索引新鲜度", () => {
 		} as unknown as import("../../src/index/document-index-manager.js").DocumentIndexManager;
 		const provider = new ColorHoverProvider(manager, () => PROVIDER_CONFIG);
 
-		const hover = provider.provideHover(
-			documentStub("#ff8800", 2),
-			{ line: 0, character: 2 } as unknown as import("vscode").Position
-		);
+		const hover = provider.provideHover(documentStub("#ff8800", 2), {
+			line: 0,
+			character: 2,
+		} as unknown as import("vscode").Position);
 		expect(hover).toBeDefined();
 		const rendered = (hover as unknown as { contents: { value: string } }).contents.value;
 		expect(rendered).toContain("#ff8800");
@@ -207,10 +211,10 @@ describe("Hover 的索引新鲜度", () => {
 			}),
 		} as unknown as import("../../src/index/document-index-manager.js").DocumentIndexManager;
 		const provider = new ColorHoverProvider(manager, () => PROVIDER_CONFIG);
-		const hover = provider.provideHover(
-			documentStub("color: revert", 2),
-			{ line: 0, character: 5 } as unknown as import("vscode").Position
-		);
+		const hover = provider.provideHover(documentStub("color: revert", 2), {
+			line: 0,
+			character: 5,
+		} as unknown as import("vscode").Position);
 		expect(hover).toBeUndefined();
 	});
 });

@@ -48,6 +48,8 @@ A few more options decide what the scanner looks at:
 | `advanced.highlight.hexAlphaOrder`                | Read 8-digit hex as `#RRGGBBAA` (`rgba`) or `#AARRGGBB` (`argb`)                                                                       |
 | `advanced.highlight.maxMatchesPerDocument`        | Stop highlighting after this many colors; nested colors count separately, so `var(--a, #fff)` uses two                                 |
 
+`advanced.highlight.hexAlphaOrder` applies to eight-digit Hex both on its own and inside color functions. Hover rows, conversion and the picker generate eight-digit Hex in the same order: with `argb`, half-transparent red is `#80ff0000`; with the default `rgba`, it is `#ff000080`. Three-, four- and six-digit Hex keep their usual interpretation.
+
 ## Change what the hover shows
 
 The hover lists rows in the order of `fields.enabled`: by default the preview, the source text, one row per CSS format, `hsv` and `cmyk`, then the specification level and parser notes. For `oklch(70% 0.2 30)` the first rows read:

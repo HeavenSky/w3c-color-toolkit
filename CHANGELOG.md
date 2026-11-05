@@ -4,6 +4,18 @@
 
 Notable changes to W3C Color Toolkit.
 
+## v0.0.10 2026-11-05 Reliable color conversion and variable updates
+
+### Fixed
+
+- Eight-digit Hex now follows `advanced.highlight.hexAlphaOrder`, including inside color functions; Hex output in hover, conversion and the picker uses the same order so colors survive a round trip. See [Choose which colors count](https://github.com/HeavenSky/w3c-color-toolkit/blob/HEAD/docs/highlight-and-hover.md#choose-which-colors-count).
+- Converting `none` components to Hex, named colors or legacy `rgb()` / `hsl()` produces computed values and reports the information loss instead of generating invalid Hex or silently discarding missing components.
+- Hover previews work in VS Code for the Web, and hovering immediately after an edit no longer returns a color or range from the previous text.
+- Changing the variable lookup globs or indexed-file limit takes effect without reloading; file watchers use the updated scope and skip generated directories without excluding workspaces whose parent happens to be named `build` or `dist`.
+- Opening a stylesheet updates its variable definitions; closing it restores readable disk content or removes temporary definitions. Editor updates also respect the indexed-file limit.
+- A variable fallback no longer hides ambiguous definitions, so hover keeps their candidate values; substitution that completes exactly at the configured depth limit now succeeds.
+- Multi-cursor conversion leaves the document untouched if any cursor misses a color, matching the existing all-or-nothing behavior for invalid selections.
+
 ## v0.0.9 2026-10-16 Scoped preprocessor variables
 
 ### Changed

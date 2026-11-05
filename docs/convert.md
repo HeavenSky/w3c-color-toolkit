@@ -38,6 +38,8 @@ Context-dependent values and resolved variable references are never converted; t
 
 ## Shape the output
 
+Eight-digit Hex output follows the [configured alpha order](./highlight-and-hover.md#choose-which-colors-count), so the generated value is read back as the same color.
+
 | Option                          | Effect                                                                                                                |
 | ------------------------------- | --------------------------------------------------------------------------------------------------------------------- |
 | `w3cColorToolkit.convertSyntax` | `legacy` (default) writes `rgb(255, 97, 76.8)` with commas; `modern` writes `rgb(255 97 76.8)`                        |
