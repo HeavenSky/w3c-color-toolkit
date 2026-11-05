@@ -104,12 +104,8 @@ function editorOf(selections: readonly ReturnType<typeof cursorAt>[]) {
 		document: documentStub(TEXT),
 		selections,
 		edit: vi.fn(
-			async (
-				apply: (builder: { replace: (range: never, text: string) => void }) => void
-			) => {
-				apply({
-					replace: (range, text) => replaces.push({ range: range as never, text }),
-				});
+			async (apply: (builder: { replace: (range: never, text: string) => void }) => void) => {
+				apply({ replace: (range, text) => replaces.push({ range: range as never, text }) });
 				return true;
 			}
 		),
@@ -137,9 +133,12 @@ function colorMatch(): ColorMatch {
 	};
 }
 
-function controllerWith(manager: DocumentIndexManager): ConvertController {
+function controllerWith(
+	manager: DocumentIndexManager,
+	config: RuntimeConfiguration = CONFIG
+): ConvertController {
 	const logger = { report: vi.fn() } as unknown as Logger;
-	return new ConvertController(manager, () => CONFIG, logger, {
+	return new ConvertController(manager, () => config, logger, {
 		get: () => undefined,
 		update: async () => undefined,
 	} as unknown as import("vscode").Memento);
@@ -147,15 +146,15 @@ function controllerWith(manager: DocumentIndexManager): ConvertController {
 
 describe("多光标转换的全有或全无", () => {
 	beforeEach(() => {
-		(
-			vscode.window.showWarningMessage as unknown as ReturnType<typeof vi.fn>
-		).mockClear();
+		(vscode.window.showWarningMessage as unknown as ReturnType<typeof vi.fn>).mockClear();
 	});
 
 	it("未命中颜色的空选区记为失败, 阻断整次写入", async () => {
 		// 回归: 此前未命中的空光标被静默丢弃, 剩余颜色仍被改写。
 		const controller = controllerWith(
-			managerWith({ findAtOffset: offset => (offset === COLOR_OFFSET ? colorMatch() : undefined) })
+			managerWith({
+				findAtOffset: offset => (offset === COLOR_OFFSET ? colorMatch() : undefined),
+			})
 		);
 		const { editor } = editorOf([cursorAt(COLOR_OFFSET), cursorAt(2)]);
 
@@ -167,10 +166,7 @@ describe("多光标转换的全有或全无", () => {
 
 	it("全部选区命中时执行一次整批写入", async () => {
 		const controller = controllerWith(managerWith({ findAtOffset: () => colorMatch() }));
-		const { editor, replaces } = editorOf([
-			cursorAt(COLOR_OFFSET),
-			cursorAt(COLOR_OFFSET + 2),
-		]);
+		const { editor, replaces } = editorOf([cursorAt(COLOR_OFFSET), cursorAt(COLOR_OFFSET + 2)]);
 
 		await controller.convertTo(editor as never, "hex");
 
@@ -178,5 +174,18 @@ describe("多光标转换的全有或全无", () => {
 		expect(replaces).toHaveLength(2);
 		expect(replaces[0].text).toBe("#ff8800");
 		expect(replaces[0].range.start.character).toBe(COLOR_OFFSET);
+	});
+
+	it("转换输出使用文档配置的 ARGB 顺序", async () => {
+		const match = { ...colorMatch(), resolved: resolvedOf("rgb(255 0 0 / 0.5)") };
+		const controller = controllerWith(managerWith({ findAtOffset: () => match }), {
+			...CONFIG,
+			hexAlphaOrder: "argb",
+		});
+		const { editor, replaces } = editorOf([cursorAt(COLOR_OFFSET)]);
+
+		await controller.convertTo(editor as never, "hex");
+
+		expect(replaces.map(edit => edit.text)).toEqual(["#80ff0000"]);
 	});
 });

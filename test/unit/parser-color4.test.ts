@@ -65,6 +65,17 @@ describe("CSS Color 4 hex 与命名颜色", () => {
 		expect(resolvedOf("#f808", options).alpha).toBeCloseTo(136 / 255, 3);
 	});
 
+	it.each([
+		"color-mix(in srgb, #80ff0000 100%, black 0%)",
+		"rgb(from #80ff0000 r g b)",
+		"color-mix(in srgb, rgb(from #80ff0000 r g b) 100%, black 0%)",
+		"color-mix(in srgb, /* #ff000080 */ #80ff0000 100%, black 0%)",
+	])("argb 顺序同样应用于嵌套颜色: %s", input => {
+		const color = resolvedOf(input, { hexAlphaOrder: "argb" });
+		expect(convertTo(color, "srgb").coords.map(to8Bit)).toEqual([255, 0, 0]);
+		expect(color.alpha).toBeCloseTo(128 / 255, 4);
+	});
+
 	it("命名颜色表共 148 个, 与规范一致", () => {
 		expect(NAMED_COLOR_COUNT).toBe(148);
 		expect(Object.keys(NAMED_COLORS)).toHaveLength(148);

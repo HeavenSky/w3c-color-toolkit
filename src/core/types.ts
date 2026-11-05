@@ -173,6 +173,8 @@ export type HdrToneMapping = "none" | "reinhard" | "clip";
 export interface SerializerOptions {
 	readonly precision: number;
 	readonly hexCase: HexCase;
+	/** 八位 Hex 的输出顺序, 与目标文档的解析顺序一致; 缺省为 `rgba`。 */
+	readonly hexAlphaOrder?: "rgba" | "argb";
 	readonly syntax: RgbHslSyntax;
 	readonly gamutMapping: GamutMapping;
 	/** `none` 分量无法表达时是否按计算值输出。 */

@@ -53,6 +53,7 @@ export class ConvertController {
 		return {
 			precision: config.precision,
 			hexCase: config.hexCase,
+			hexAlphaOrder: config.hexAlphaOrder,
 			syntax: config.convertSyntax,
 			gamutMapping: config.gamutMapping,
 			computeMissingComponents: config.missingComponentLoss === "compute",

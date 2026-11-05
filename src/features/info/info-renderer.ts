@@ -69,6 +69,7 @@ function serializerOptionsOf(config: RuntimeConfiguration): SerializerOptions {
 	return {
 		precision: config.precision,
 		hexCase: config.hexCase,
+		hexAlphaOrder: config.hexAlphaOrder,
 		syntax: config.convertSyntax,
 		gamutMapping: config.gamutMapping,
 		computeMissingComponents: false,

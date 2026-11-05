@@ -144,9 +144,13 @@ const EXCLUDED_DIRS: readonly string[] = Object.freeze([
 
 const INDEX_EXCLUDE = `**/{${EXCLUDED_DIRS.join(",")}}/**`;
 
-/** 路径上出现任一排除目录段时返回 true; watcher 事件用它与初次发现保持同一排除范围。 */
-function isInExcludedDir(path: string): boolean {
-	return path.split("/").some(segment => EXCLUDED_DIRS.includes(segment));
+/** 仅检查工作区内的目录段, 避免工作区外同名祖先目录屏蔽全部 watcher 事件。 */
+function isInExcludedDir(uri: vscode.Uri): boolean {
+	const folder = vscode.workspace.getWorkspaceFolder(uri);
+	if (!folder) return false;
+	const base = folder.uri.path.replace(/\/$/, "");
+	const relativePath = uri.path.slice(base.length + 1);
+	return relativePath.split("/").some(segment => EXCLUDED_DIRS.includes(segment));
 }
 
 /** 已打开的文档 (可能是脏的); 索引优先用编辑器内容而不是磁盘内容。 */
@@ -208,7 +212,7 @@ export function createStyleFileSource(): StyleFileSource {
 			const emit = (uri: vscode.Uri, kind: StyleFileEvent["kind"]): void => {
 				// 与 list() 的 INDEX_EXCLUDE 同一排除范围: watcher 没有单独排除这些目录时,
 				// 生成目录里的产物也会进来污染变量表。
-				if (isInExcludedDir(uri.path)) return;
+				if (isInExcludedDir(uri)) return;
 				if (!hasAllowedExtension(uri.path)) return;
 				listener({ uri: uri.toString(), kind });
 			};

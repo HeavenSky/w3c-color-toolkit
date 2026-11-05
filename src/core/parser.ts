@@ -530,20 +530,8 @@ export function parseComponentValueColor(node: ComponentValue, options: ParseOpt
 		}
 	}
 
-	// `argb` 顺序: 八位 hex 重排成 `#RRGGBBAA` 后再交给 CSSTools, match 的原文与区间不变。
-	if (options.hexAlphaOrder === "argb") {
-		const text = node.toString();
-		if (/^#[0-9a-fA-F]{8}$/.test(text)) {
-			const argbNode = parseSingleComponentValue(`#${text.slice(3)}${text.slice(1, 3)}`);
-			const upstream = argbNode ? parseWithCssTools(argbNode) : undefined;
-			if (upstream && upstream.syntax === "hex" && !upstream.nonStaticAlpha) {
-				return resolvedResult(upstream.syntax, upstream.resolved, upstream.specLevel);
-			}
-		}
-	}
-
 	// CSSTools 覆盖 Color 4 与可静态求值的 Color 5。
-	const upstream = parseWithCssTools(node);
+	const upstream = parseWithCssTools(node, options.hexAlphaOrder);
 	if (upstream) {
 		if (upstream.nonStaticAlpha) {
 			return contextualResult(

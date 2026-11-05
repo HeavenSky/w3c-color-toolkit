@@ -186,7 +186,8 @@ function prepare(
 			coords,
 			alpha: resolved.alpha,
 			gamutMapped: false,
-			missingComponentsLost: missingPresent && (!keepMissing || options.computeMissingComponents),
+			missingComponentsLost:
+				missingPresent && (!keepMissing || options.computeMissingComponents),
 		};
 	}
 
@@ -242,7 +243,10 @@ function serializeText(
 		case "hex": {
 			const rgb = `#${hexPair(c0, hexCase)}${hexPair(c1, hexCase)}${hexPair(c2, hexCase)}`;
 			if (!alphaVisible) return rgb;
-			return `${rgb}${hexPair(Number.isNaN(alpha) ? 1 : alpha, hexCase)}`;
+			const alphaHex = hexPair(Number.isNaN(alpha) ? 1 : alpha, hexCase);
+			return options.hexAlphaOrder === "argb"
+				? `#${alphaHex}${rgb.slice(1)}`
+				: `${rgb}${alphaHex}`;
 		}
 		case "named-color": {
 			const nearest = nearestNamedColor(prepared.coords);

@@ -50,6 +50,18 @@ describe("hex 序列化", () => {
 		expect(serialize(resolvedOf("#ff880080"), "hex", BASE).text).toBe("#ff880080");
 	});
 
+	it("ARGB 输出与解析往返保持颜色和 alpha", () => {
+		const color = resolvedOf("rgb(255 0 0 / 0.5)");
+		const text = serialize(color, "hex", { ...BASE, hexAlphaOrder: "argb" }).text;
+		expect(text).toBe("#80ff0000");
+		const reparsed = resolvedOf(text, { hexAlphaOrder: "argb" });
+		expect(convertTo(reparsed, "srgb").coords.map(to8Bit)).toEqual([255, 0, 0]);
+		expect(reparsed.alpha).toBeCloseTo(color.alpha, 2);
+		expect(serialize(resolvedOf("red"), "hex", { ...BASE, hexAlphaOrder: "argb" }).text).toBe(
+			"#ff0000"
+		);
+	});
+
 	it("hexCase = upper 时输出大写", () => {
 		expect(serialize(resolvedOf("#ff8800"), "hex", { ...BASE, hexCase: "upper" }).text).toBe(
 			"#FF8800"

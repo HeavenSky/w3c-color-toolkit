@@ -30,6 +30,7 @@ import {
 	isTokenComma,
 	isTokenDelim,
 	isTokenDimension,
+	isTokenHash,
 	isTokenIdent,
 	isTokenNumber,
 	isTokenPercentage,
@@ -171,7 +172,27 @@ function syntaxFromFlags(data: ColorData): { syntax: string; specLevel: SpecLeve
  * 用 CSSTools 解析一个 component value。
  * 返回 `undefined` 表示 CSSTools 不认识该语法, 调用方继续尝试自有解析器。
  */
-export function parseWithCssTools(node: ComponentValue): CssToolsParseResult | undefined {
+export function parseWithCssTools(
+	node: ComponentValue,
+	hexAlphaOrder: "rgba" | "argb" = "rgba"
+): CssToolsParseResult | undefined {
+	if (hexAlphaOrder === "argb") {
+		// 上游始终按 RGBA 求值, 因此连同函数内的 Hex 一起重排; token 检查避免改动注释和字符串。
+		let changed = false;
+		const css = tokenizeCss(node.toString())
+			.map(token => {
+				const text = token[1];
+				if (!isTokenHash(token) || !/^#[0-9a-fA-F]{8}$/.test(text)) return text;
+				changed = true;
+				return `#${text.slice(3)}${text.slice(1, 3)}`;
+			})
+			.join("");
+		if (changed) {
+			const normalized = parseSingleComponentValue(css);
+			if (!normalized) return undefined;
+			node = normalized;
+		}
+	}
 	const data = parseColorData(node);
 	if (data === false) return undefined;
 

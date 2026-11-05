@@ -166,7 +166,9 @@ export function activateShared(context: vscode.ExtensionContext, options: Activa
 				event.affectsConfiguration(
 					`${CONFIG_SECTION}.${ADVANCED_KEY}.variables.lookupGlobs`
 				) ||
-				event.affectsConfiguration(`${CONFIG_SECTION}.${ADVANCED_KEY}.variables.maxIndexedFiles`)
+				event.affectsConfiguration(
+					`${CONFIG_SECTION}.${ADVANCED_KEY}.variables.maxIndexedFiles`
+				)
 			) {
 				rebuildVariableIndex();
 			}
@@ -189,7 +191,6 @@ export function activateShared(context: vscode.ExtensionContext, options: Activa
 			highlight.renderVisible();
 		});
 	});
-	context.subscriptions.push({ dispose: variableIndex.startWatching() });
 
 	/**
 	 * 全量重建变量索引并上报结果。
@@ -198,8 +199,12 @@ export function activateShared(context: vscode.ExtensionContext, options: Activa
 	 * 发现参数 (lookupGlobs / maxIndexedFiles) 变化后的重建共用这一条路径。
 	 */
 	const rebuildVariableIndex = (): void => {
+		const config = configFor();
 		void variableIndex
-			.build()
+			.reconfigure({
+				lookupGlobs: config.variablesLookupGlobs,
+				maxIndexedFiles: config.maxIndexedFiles,
+			})
 			.then(() => {
 				const stats = variableIndex.stats;
 				logger.info(
