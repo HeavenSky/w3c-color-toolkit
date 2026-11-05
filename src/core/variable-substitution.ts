@@ -138,7 +138,9 @@ export function substituteVariables(
 				});
 				continue;
 			}
-			if (reference.fallback !== undefined) {
+			// fallback 只代"没有定义"的引用: 有定义但取值不唯一 (ambiguous) 时, fallback 是
+			// "缺少有效定义"时的后备值, 不能替当前无法确定的主题分支拍板, 否则歧义信息丢失。
+			if (value.kind === "unresolved" && reference.fallback !== undefined) {
 				replacements.push({
 					start: reference.start,
 					end: reference.end,
@@ -162,6 +164,6 @@ export function substituteVariables(
 		}
 	}
 
-	// 轮数耗尽: 真循环引用, 或嵌套深到不合理。
-	return { names };
+	// 轮数用尽: 若替换恰好全部完成, 仍视为成功; 否则是真循环引用, 或嵌套深到不合理。
+	return collectReferences(current).length === 0 ? { text: current, names } : { names };
 }

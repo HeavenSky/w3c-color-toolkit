@@ -150,6 +150,39 @@ describe("上限与降级", () => {
 		expect(index.stats.skipped).toEqual(["file:///w/big.css"]);
 	});
 
+	it("编辑器 upsert 新 uri 同样受 maxIndexedFiles 约束", async () => {
+		// 回归: 容量检查此前只在 indexFile 路径执行, 持续编辑新文件可突破上限。
+		const index = new WorkspaceVariableIndex(
+			memorySource({ "file:///w/a.css": ":root { --a: red }" }),
+			{ lookupGlobs: GLOBS, maxIndexedFiles: 1 }
+		);
+		await index.build();
+
+		index.upsert("file:///w/b.css", "css", ":root { --b: blue }");
+
+		expect(index.stats.files).toBe(1);
+		expect(index.stats.truncated).toBe(true);
+		expect(
+			lookupVariable("--b", { fromUri: "file:///w/x.css", atOffset: 0 }, index.symbols())
+		).toEqual({ kind: "unresolved", reason: "no-definition" });
+	});
+
+	it("已索引的 uri 继续 upsert 不受容量约束", async () => {
+		const index = new WorkspaceVariableIndex(
+			memorySource({ "file:///w/a.css": ":root { --a: red }" }),
+			{ lookupGlobs: GLOBS, maxIndexedFiles: 1 }
+		);
+		await index.build();
+
+		index.upsert("file:///w/a.css", "css", ":root { --a: blue }");
+
+		expect(index.stats.files).toBe(1);
+		expect(index.stats.truncated).toBe(false);
+		expect(
+			lookupVariable("--a", { fromUri: "file:///w/a.css", atOffset: 0 }, index.symbols())
+		).toMatchObject({ kind: "resolved", rawValue: "blue" });
+	});
+
 	it("语法错误的文件被记为失败但不影响其他文件", async () => {
 		const index = new WorkspaceVariableIndex(
 			memorySource({
@@ -189,6 +222,57 @@ describe("增量更新", () => {
 		expect(
 			lookupVariable("--a", { fromUri: "file:///w/x.css", atOffset: 0 }, index.symbols())
 		).toEqual({ kind: "unresolved", reason: "no-definition" });
+	});
+
+	it("refreshFromDisk 恢复磁盘内容, untitled 文档关闭后移除", async () => {
+		const source = memorySource({ "file:///w/a.css": ":root { --a: red }" });
+		const index = new WorkspaceVariableIndex(source, OPTIONS);
+		await index.build();
+
+		// 打开期间编辑器内容覆盖磁盘内容。
+		index.upsert("file:///w/a.css", "css", ":root { --a: blue }");
+		expect(
+			lookupVariable("--a", { fromUri: "file:///w/a.css", atOffset: 0 }, index.symbols())
+		).toMatchObject({ kind: "resolved", rawValue: "blue" });
+
+		await index.refreshFromDisk("file:///w/a.css");
+		expect(
+			lookupVariable("--a", { fromUri: "file:///w/a.css", atOffset: 0 }, index.symbols())
+		).toMatchObject({ kind: "resolved", rawValue: "red" });
+
+		// untitled 等磁盘上不存在的文档: 关闭即移除其临时定义。
+		index.upsert("untitled:Untitled-1", "css", ":root { --temp: lime }");
+		expect(
+			lookupVariable("--temp", { fromUri: "file:///w/x.css", atOffset: 0 }, index.symbols())
+		).toMatchObject({ kind: "resolved" });
+		await index.refreshFromDisk("untitled:Untitled-1");
+		expect(
+			lookupVariable("--temp", { fromUri: "file:///w/x.css", atOffset: 0 }, index.symbols())
+		).toEqual({ kind: "unresolved", reason: "no-definition" });
+	});
+
+	it("reconfigure 按新参数重建并重新绑定 watcher", async () => {
+		const files: Record<string, string> = {};
+		for (let i = 0; i < 4; i += 1) files[`file:///w/${i}.css`] = `:root { --v${i}: red }`;
+		const source = memorySource(files);
+		const index = new WorkspaceVariableIndex(source, {
+			lookupGlobs: GLOBS,
+			maxIndexedFiles: 10,
+		});
+		await index.build();
+		expect(index.stats.files).toBe(4);
+
+		// 新上限生效: 重建后按新值截断。
+		await index.reconfigure({ lookupGlobs: GLOBS, maxIndexedFiles: 2 });
+		expect(index.stats.files).toBe(2);
+		expect(index.stats.truncated).toBe(true);
+
+		// watcher 重新绑定: 重建后的事件仍驱动增量更新。
+		await index.reconfigure({ lookupGlobs: GLOBS, maxIndexedFiles: 10 });
+		source.files.set("file:///w/new.css", ":root { --new: blue }");
+		source.emit({ uri: "file:///w/new.css", kind: "upsert" });
+		await new Promise(resolve => setImmediate(resolve));
+		expect(index.stats.files).toBe(5);
 	});
 
 	it("watcher 事件驱动增量更新并通知订阅者", async () => {

@@ -12,7 +12,7 @@ import { registerCommands, syncHdrContextKey } from "./commands/register.js";
 import { invalidPatterns } from "./configuration/disable-filter.js";
 import { disableRulesOf, isDocumentHidden } from "./configuration/disable-gate.js";
 import { loadConfiguration, type RuntimeConfiguration } from "./configuration/load.js";
-import { CONFIG_SECTION } from "./configuration/schema.js";
+import { ADVANCED_KEY, CONFIG_SECTION } from "./configuration/schema.js";
 import { maybeNotifyCoexistence } from "./features/coexistence/conflict-notice.js";
 import { ConvertController } from "./features/convert/convert-controller.js";
 import { HighlightController } from "./features/highlight/highlight-controller.js";
@@ -128,10 +128,24 @@ export function activateShared(context: vscode.ExtensionContext, options: Activa
 		vscode.workspace.onDidOpenTextDocument(document => {
 			if (!shouldTrack(document, configFor(document))) return;
 			manager.scheduleRefresh(document);
+			// 打开的样式文档同样参与变量表 (docs/variables.md 的"开放文档可用"契约):
+			// 不受信任工作区等磁盘读取被拒的场景, 定义经编辑器内容进入符号表。
+			if (isVariableLanguage(document.languageId)) {
+				variableIndex.upsert(
+					document.uri.toString(),
+					document.languageId,
+					document.getText()
+				);
+			}
 		}),
 		vscode.workspace.onDidCloseTextDocument(document => {
 			manager.releaseDocument(document);
 			highlight.forget(document);
+			// 打开期间以编辑器内容参与变量表的文档, 关闭后恢复磁盘内容;
+			// 磁盘上不存在 (untitled) 时移除其临时定义。
+			if (isVariableLanguage(document.languageId)) {
+				void variableIndex.refreshFromDisk(document.uri.toString());
+			}
 		}),
 		// `contextualPreview: auto` 按当前主题选择 light-dark() 的分支, 因此换主题要重扫。
 		vscode.window.onDidChangeActiveColorTheme(() => {
@@ -146,6 +160,16 @@ export function activateShared(context: vscode.ExtensionContext, options: Activa
 			cached = undefined;
 			const config = configFor();
 			logger.setLevel(config.logLevel);
+			// 变量发现参数变化: 旧索引与监听还拿着启动值, 必须按新参数重建并重新绑定;
+			// 其余配置只影响颜色索引, 走下面的 invalidateAll 即可。
+			if (
+				event.affectsConfiguration(
+					`${CONFIG_SECTION}.${ADVANCED_KEY}.variables.lookupGlobs`
+				) ||
+				event.affectsConfiguration(`${CONFIG_SECTION}.${ADVANCED_KEY}.variables.maxIndexedFiles`)
+			) {
+				rebuildVariableIndex();
+			}
 			manager.invalidateAll();
 			reportAdvancedIssues(config, logger);
 			await syncHdrContextKey(config.cssColorHdr);
@@ -167,40 +191,49 @@ export function activateShared(context: vscode.ExtensionContext, options: Activa
 	});
 	context.subscriptions.push({ dispose: variableIndex.startWatching() });
 
-	// 建索引不阻塞激活: 就绪后靠上面的通知触发一次重扫。
-	void variableIndex
-		.build()
-		.then(() => {
-			const stats = variableIndex.stats;
-			logger.info(
-				`variable index ready: ${stats.files} files, ${stats.definitions} definitions`
-			);
-			if (stats.truncated) {
-				logger.warnOnce(
-					"variable-index-truncated",
-					`variable index stopped at ${initial.maxIndexedFiles} files; ` +
-						"some definitions are not indexed (advanced.variables.maxIndexedFiles)"
+	/**
+	 * 全量重建变量索引并上报结果。
+	 *
+	 * 建索引不阻塞调用方: 就绪后由 onDidChange 通知触发一次重扫。初次激活与
+	 * 发现参数 (lookupGlobs / maxIndexedFiles) 变化后的重建共用这一条路径。
+	 */
+	const rebuildVariableIndex = (): void => {
+		void variableIndex
+			.build()
+			.then(() => {
+				const stats = variableIndex.stats;
+				logger.info(
+					`variable index ready: ${stats.files} files, ${stats.definitions} definitions`
 				);
-			}
-			for (const uri of stats.failed) {
+				if (stats.truncated) {
+					logger.warnOnce(
+						"variable-index-truncated",
+						`variable index stopped at ${configFor().maxIndexedFiles} files; ` +
+							"some definitions are not indexed (advanced.variables.maxIndexedFiles)"
+					);
+				}
+				for (const uri of stats.failed) {
+					logger.warnOnce(
+						`variable-index-parse-failed:${uri}`,
+						`stylesheet could not be parsed: ${uri}`
+					);
+				}
+				for (const uri of stats.skipped) {
+					logger.warnOnce(
+						`variable-index-skipped:${uri}`,
+						`stylesheet is too large to index: ${uri}`
+					);
+				}
+			})
+			.catch((error: unknown) => {
 				logger.warnOnce(
-					`variable-index-parse-failed:${uri}`,
-					`stylesheet could not be parsed: ${uri}`
+					"variable-index-failed",
+					`variable index build failed: ${String(error)}`
 				);
-			}
-			for (const uri of stats.skipped) {
-				logger.warnOnce(
-					`variable-index-skipped:${uri}`,
-					`stylesheet is too large to index: ${uri}`
-				);
-			}
-		})
-		.catch((error: unknown) => {
-			logger.warnOnce(
-				"variable-index-failed",
-				`variable index build failed: ${String(error)}`
-			);
-		});
+			});
+	};
+
+	rebuildVariableIndex();
 
 	void maybeNotifyCoexistence(context.workspaceState, initial.coexistenceNotify);
 }

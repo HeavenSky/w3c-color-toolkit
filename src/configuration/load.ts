@@ -198,6 +198,7 @@ export function configurationDigest(config: RuntimeConfiguration): string {
 		config.cssColor6,
 		config.cssColorHdr,
 		config.matchWords,
+		config.hexAlphaOrder,
 		config.scanComments,
 		config.scanStrings,
 		config.gamutMapping,

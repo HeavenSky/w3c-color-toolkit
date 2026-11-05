@@ -60,7 +60,9 @@ export function previewSvgDataUri(
 		`<rect width="${width}" height="${height}" fill="none" stroke="#00000033"/>`,
 		`</svg>`,
 	].join("");
-	return `data:image/svg+xml;base64,${Buffer.from(svg, "utf8").toString("base64")}`;
+	// 用浏览器可用的编码方式: Web Extension Host 没有 Node 的 `Buffer`,
+	// `encodeURIComponent` 在 Node 与 Web 两种宿主都可用。
+	return `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`;
 }
 
 function serializerOptionsOf(config: RuntimeConfiguration): SerializerOptions {

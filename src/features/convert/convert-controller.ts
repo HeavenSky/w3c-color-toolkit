@@ -68,14 +68,16 @@ export class ConvertController {
 		};
 	}
 
-	/** 收集当前编辑器需要处理的 match。 */
+	/** 收集当前编辑器需要处理的 match; 未命中颜色的空选区记入 `missedLines`。 */
 	private collectMatches(editor: vscode.TextEditor): {
 		readonly matches: readonly { match: ColorMatch; range: vscode.Range }[];
+		readonly missedLines: readonly number[];
 	} {
 		const document = editor.document;
 		this.manager.ensure(document);
 		const index = this.manager.indexOf(document);
 		const out: { match: ColorMatch; range: vscode.Range }[] = [];
+		const missedLines: number[] = [];
 
 		for (const selection of editor.selections) {
 			if (selection.isEmpty) {
@@ -88,7 +90,11 @@ export class ConvertController {
 							document.positionAt(match.range.end)
 						),
 					});
+					continue;
 				}
+				// 未命中颜色的空选区按失败记录: 转换是全有或全无, 不能静默丢弃,
+				// 否则一个光标在颜色上、另一个在普通文本上时仍会改写。
+				missedLines.push(selection.active.line);
 				continue;
 			}
 
@@ -116,7 +122,7 @@ export class ConvertController {
 				});
 			}
 		}
-		return { matches: out };
+		return { matches: out, missedLines };
 	}
 
 	/** Quick Pick 入口。 */
@@ -162,7 +168,7 @@ export class ConvertController {
 		if (isDocumentHidden(editor.document, config)) return;
 		if (!config.convertEnabled) return;
 
-		const { matches } = this.collectMatches(editor);
+		const { matches, missedLines } = this.collectMatches(editor);
 		if (matches.length === 0) {
 			void vscode.window.showInformationMessage(t("ui.noColorAtCursor"));
 			return;
@@ -170,7 +176,11 @@ export class ConvertController {
 
 		const options = this.serializerOptions(config);
 		const edits: PlannedEdit[] = [];
-		const failures: FailedSelection[] = [];
+		// 未命中颜色的空选区按失败处理, 与其他拒绝一起阻断整次写入。
+		const failures: FailedSelection[] = missedLines.map(line => ({
+			line,
+			rejection: { kind: "invalid" as const },
+		}));
 		const confirmations = new Set<"alpha-loss" | "missing-component-loss">();
 
 		for (const entry of matches) {

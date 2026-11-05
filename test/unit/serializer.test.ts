@@ -130,6 +130,29 @@ describe("信息损失", () => {
 		expect(result.missingComponentsLost).toBe(false);
 	});
 
+	it("同空间转 hex 时 missing component 输出计算值并标记丢失", () => {
+		// 回归: prepare 此前对同空间一律保留 NaN, hexPair 把 NaN 拼进文本得到 #NaN0000。
+		const result = serialize(resolvedOf("rgb(none 0 0)"), "hex", BASE);
+		expect(result.text).toBe("#000000");
+		expect(result.missingComponentsLost).toBe(true);
+	});
+
+	it("同空间转 legacy 语法时 missing component 输出计算值并标记丢失", () => {
+		const legacy: SerializerOptions = { ...BASE, syntax: "legacy" };
+		const rgb = serialize(resolvedOf("rgb(none 0 0)"), "rgb", legacy);
+		expect(rgb.text).toBe("rgb(0, 0, 0)");
+		expect(rgb.missingComponentsLost).toBe(true);
+		const hsl = serialize(resolvedOf("hsl(none 50% 50%)"), "hsl", legacy);
+		expect(hsl.text).toBe("hsl(0, 50%, 50%)");
+		expect(hsl.missingComponentsLost).toBe(true);
+	});
+
+	it("同空间 modern 语法保留 none 且不标记丢失", () => {
+		const result = serialize(resolvedOf("rgb(none 0 0)"), "rgb", BASE);
+		expect(result.text).toBe("rgb(none 0 0)");
+		expect(result.missingComponentsLost).toBe(false);
+	});
+
 	it("跨空间时 missing component 丢失并被标记", () => {
 		const result = serialize(resolvedOf("oklch(0.7 none 40)"), "hex", BASE);
 		expect(result.missingComponentsLost).toBe(true);

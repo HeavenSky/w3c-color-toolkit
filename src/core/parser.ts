@@ -60,6 +60,8 @@ import { createDiagnostic } from "./types.js";
 export interface ParseOptions extends ContextualPreviewOptions {
 	readonly cssColor6: boolean;
 	readonly cssColorHdr: boolean;
+	/** 八位 hex 的 alpha 顺序; `argb` 时按 `#AARRGGBB` 读。缺省为 `rgba`。 */
+	readonly hexAlphaOrder?: "rgba" | "argb";
 	/** `@color-profile` 名称 → fallback 颜色, 由 adapters 收集。 */
 	readonly colorProfileFallbacks?: ReadonlyMap<string, ResolvedColor>;
 }
@@ -525,6 +527,18 @@ export function parseComponentValueColor(node: ComponentValue, options: ParseOpt
 		if (name === "color") {
 			const extension = parseColorFunctionExtensions(node, options);
 			if (extension) return extension;
+		}
+	}
+
+	// `argb` 顺序: 八位 hex 重排成 `#RRGGBBAA` 后再交给 CSSTools, match 的原文与区间不变。
+	if (options.hexAlphaOrder === "argb") {
+		const text = node.toString();
+		if (/^#[0-9a-fA-F]{8}$/.test(text)) {
+			const argbNode = parseSingleComponentValue(`#${text.slice(3)}${text.slice(1, 3)}`);
+			const upstream = argbNode ? parseWithCssTools(argbNode) : undefined;
+			if (upstream && upstream.syntax === "hex" && !upstream.nonStaticAlpha) {
+				return resolvedResult(upstream.syntax, upstream.resolved, upstream.specLevel);
+			}
 		}
 	}
 

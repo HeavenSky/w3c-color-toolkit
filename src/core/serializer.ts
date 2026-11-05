@@ -151,6 +151,19 @@ interface Prepared {
 }
 
 /**
+ * 目标格式能否保留 `none` 分量。
+ *
+ * Hex 与命名颜色没有 `none` 形式; legacy 语法 (逗号形式 rgb()/hsl()) 按规范也不接受
+ * `none`。其余 modern 语法都能保留。保留不了时输出计算值 (CSS 在计算里把缺失分量
+ * 当作 0) 并把 `missingComponentsLost` 标为 true, 让确认策略能拦截。
+ */
+function targetKeepsMissing(target: TargetFormat, options: SerializerOptions): boolean {
+	if (target === "hex" || target === "named-color") return false;
+	if (target === "rgb" || target === "hsl") return options.syntax === "modern";
+	return true;
+}
+
+/**
  * 目标格式与原空间相同时保留原始分量 (包含 `none`);
  * 空间不同时按计算值转换, 此时 missing component 无法保留。
  */
@@ -163,11 +176,18 @@ function prepare(
 	const sameSpace = resolved.originalSpace === space;
 
 	if (sameSpace) {
+		const keepMissing = targetKeepsMissing(target, options);
+		const missingPresent = resolved.missingComponents.length > 0;
 		const coords = [0, 1, 2].map(index => {
 			const value = resolved.originalChannels[index];
-			return value === null ? Number.NaN : value;
+			return value === null ? (keepMissing ? Number.NaN : 0) : value;
 		}) as [number, number, number];
-		return { coords, alpha: resolved.alpha, gamutMapped: false, missingComponentsLost: false };
+		return {
+			coords,
+			alpha: resolved.alpha,
+			gamutMapped: false,
+			missingComponentsLost: missingPresent && (!keepMissing || options.computeMissingComponents),
+		};
 	}
 
 	const mapped = toGamut(resolved, space, options.gamutMapping);

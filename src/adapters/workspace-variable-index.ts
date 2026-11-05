@@ -85,7 +85,7 @@ export class WorkspaceVariableIndex {
 
 	constructor(
 		private readonly source: StyleFileSource,
-		private readonly options: VariableIndexOptions
+		private options: VariableIndexOptions
 	) {}
 
 	/** 同步查询入口; 索引尚未就绪时返回空表。 */
@@ -147,11 +147,16 @@ export class WorkspaceVariableIndex {
 	 * 用给定文本更新某个文件 (供打开的脏文档使用)。
 	 *
 	 * 同一 uri 覆盖而不是追加, 因此编辑中的文件不会与它的磁盘版本同时出现在索引里。
+	 * 新增 uri 同样受 `maxIndexedFiles` 容量约束: 否则持续编辑新文件可静默突破上限。
 	 */
 	upsert(uri: string, languageId: string, text: string): void {
 		if (text.length > this.maxFileLength) {
 			this.skipped.add(uri);
 			if (this.files.delete(uri)) this.invalidateSymbols();
+			return;
+		}
+		if (!this.files.has(uri) && this.files.size >= this.options.maxIndexedFiles) {
+			this.truncated = true;
 			return;
 		}
 		this.skipped.delete(uri);
@@ -160,6 +165,35 @@ export class WorkspaceVariableIndex {
 		else this.failed.delete(uri);
 		this.files.set(uri, collected);
 		this.invalidateSymbols();
+	}
+
+	/**
+	 * 文档关闭后按磁盘内容恢复该 uri 的索引。
+	 *
+	 * 打开期间编辑器内容覆盖了磁盘内容; 关闭后要么恢复磁盘版本 (磁盘上存在且可读),
+	 * 要么移除 (untitled 等磁盘上不存在的文档)。内容没变化时也照常重建一次:
+	 * 一次读取的代价换掉"编辑器残留定义继续生效"的错误状态。
+	 */
+	async refreshFromDisk(uri: string): Promise<void> {
+		if (!languageIdForUri(uri)) {
+			// untitled 等没有可索引扩展名的文档: 磁盘上不存在, 关闭即移除其临时定义。
+			this.remove(uri);
+			return;
+		}
+		await this.indexFile(uri);
+		await this.followImports();
+		this.invalidateSymbols();
+	}
+
+	/**
+	 * 应用新的发现参数并整体重建: 配置变化后旧 glob 与上限不再适用。
+	 *
+	 * 重建包含重新绑定监听 (`startWatching` 会先解除旧的), 使 watcher 也按新范围工作。
+	 */
+	async reconfigure(options: VariableIndexOptions): Promise<void> {
+		this.options = options;
+		this.startWatching();
+		await this.build();
 	}
 
 	remove(uri: string): void {

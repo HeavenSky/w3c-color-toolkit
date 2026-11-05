@@ -44,6 +44,7 @@ export function scanOptionsFor(
 		cssColorHdr: config.cssColorHdr,
 		contextualPreview: config.contextualPreview,
 		hdrAssumedHeadroom: config.hdrAssumedHeadroom,
+		hexAlphaOrder: config.hexAlphaOrder,
 		// `@color-profile` 的 fallback 由变量索引顺带产出, 接上即可让自定义色彩空间可预览。
 		colorProfileFallbacks: variables.colorProfileFallbacks,
 		matchWords: config.matchWords,

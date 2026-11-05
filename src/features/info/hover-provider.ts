@@ -48,10 +48,14 @@ export class ColorHoverProvider implements vscode.HoverProvider {
 	): ColorMatch | undefined {
 		const index = this.manager.indexOf(document);
 		if (index?.current) {
-			const found = index.findAtOffset(offset);
-			if (found) return found;
-			// 索引是最新的且没有命中, 说明光标处确实没有颜色。
-			if (index.isFreshFor(document.version)) return undefined;
+			// 新鲜度必须先于命中判断: 编辑后有合并刷新窗口, 窗口内旧索引仍可能命中旧
+			// offset, 直接返回会把颜色和范围都对到已过期的文本上。
+			if (index.isFreshFor(document.version)) {
+				const found = index.findAtOffset(offset);
+				if (found) return found;
+				// 索引是最新的且没有命中, 说明光标处确实没有颜色。
+				return undefined;
+			}
 		}
 
 		// 索引未就绪: 只解析当前行, 保证首次 Hover 也有结果。

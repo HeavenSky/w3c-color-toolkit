@@ -47,6 +47,24 @@ describe("CSS Color 4 hex 与命名颜色", () => {
 		expect(resolvedOf("#ff880080").alpha).toBeCloseTo(128 / 255, 4);
 	});
 
+	it("hexAlphaOrder = argb 时八位 hex 按 #AARRGGBB 读", () => {
+		// 回归: 配置层读取了该值但解析未接入, 两种顺序此前产生相同结果。
+		const argb = resolvedOf("#80ff0000", { hexAlphaOrder: "argb" });
+		expect(convertTo(argb, "srgb").coords.map(to8Bit)).toEqual([255, 0, 0]);
+		expect(argb.alpha).toBeCloseTo(128 / 255, 4);
+		// 默认仍是 RGBA: 同一文本读作 r=0x80 的半透明绿。
+		const rgba = resolvedOf("#80ff0000");
+		expect(rgba.alpha).toBe(0);
+	});
+
+	it("argb 顺序不影响非八位 hex 与其他语法", () => {
+		const options = { hexAlphaOrder: "argb" } as const;
+		expect(convertTo(resolvedOf("#ff8800", options), "srgb").coords.map(to8Bit)).toEqual([
+			255, 136, 0,
+		]);
+		expect(resolvedOf("#f808", options).alpha).toBeCloseTo(136 / 255, 3);
+	});
+
 	it("命名颜色表共 148 个, 与规范一致", () => {
 		expect(NAMED_COLOR_COUNT).toBe(148);
 		expect(Object.keys(NAMED_COLORS)).toHaveLength(148);

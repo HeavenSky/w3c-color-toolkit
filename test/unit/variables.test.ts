@@ -19,6 +19,7 @@ import type {
 } from "../../src/adapters/types.js";
 import { scanText, type ScanOptions } from "../../src/core/scanner.js";
 import type { ColorMatch, ResolveVariable } from "../../src/core/types.js";
+import { substituteVariables } from "../../src/core/variable-substitution.js";
 import { convertSource, type ConvertPolicy } from "../../src/features/convert/presentations.js";
 
 import { DEFAULT_PARSE_OPTIONS } from "./helpers.js";
@@ -133,6 +134,57 @@ describe("取值确定", () => {
 		expect(reference).toHaveLength(1);
 		expect(reference[0].resolution).toBe("resolved");
 		expect(reference[0].syntax).toBe("scss-variable");
+	});
+});
+
+describe("var() 代换单元", () => {
+	it("歧义引用不用 fallback 拍板, 保留候选", () => {
+		// 回归: fallback 表"缺少有效定义"时的后备值, 不能替代无法确定的主题分支。
+		const result = substituteVariables(
+			"var(--brand, blue)",
+			() => ({
+				kind: "ambiguous",
+				candidates: [
+					{ rawValue: "red", origin: ":root" },
+					{ rawValue: "green", origin: "[data-theme=warm]" },
+				],
+			}),
+			0
+		);
+		expect(result.text).toBeUndefined();
+		expect(result.ambiguousName).toBe("--brand");
+		expect(result.ambiguous).toHaveLength(2);
+	});
+
+	it("未解析的引用按 fallback 代换", () => {
+		const result = substituteVariables(
+			"var(--missing, blue)",
+			() => ({ kind: "unresolved" }),
+			0
+		);
+		expect(result.text).toBe("blue");
+	});
+
+	it("最后一轮恰好完成替换时仍视为成功", () => {
+		// 回归: maxResolveDepth=1 时单层引用此前被误判为深度耗尽。
+		const result = substituteVariables(
+			"var(--brand)",
+			() => ({ kind: "resolved", rawValue: "red" }),
+			0,
+			1
+		);
+		expect(result.text).toBe("red");
+		expect(result.names).toEqual(["--brand"]);
+	});
+
+	it("轮数用尽仍有剩余引用时按失败处理", () => {
+		const result = substituteVariables(
+			"var(--a)",
+			() => ({ kind: "resolved", rawValue: "var(--b)" }),
+			0,
+			1
+		);
+		expect(result.text).toBeUndefined();
 	});
 });
 

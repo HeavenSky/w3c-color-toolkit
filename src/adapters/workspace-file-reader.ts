@@ -130,7 +130,24 @@ export function createWorkspaceFileReader(): FileReader {
  * 用固定排除而不是读 `files.exclude`: 后者是编辑器的显示设置, 用户可能只是不想在
  * 资源管理器里看到某个目录, 与"这里的变量定义算不算数"无关。
  */
-const INDEX_EXCLUDE = "**/{node_modules,dist,out,build,coverage,.git,.next,.nuxt,.svelte-kit}/**";
+const EXCLUDED_DIRS: readonly string[] = Object.freeze([
+	"node_modules",
+	"dist",
+	"out",
+	"build",
+	"coverage",
+	".git",
+	".next",
+	".nuxt",
+	".svelte-kit",
+]);
+
+const INDEX_EXCLUDE = `**/{${EXCLUDED_DIRS.join(",")}}/**`;
+
+/** 路径上出现任一排除目录段时返回 true; watcher 事件用它与初次发现保持同一排除范围。 */
+function isInExcludedDir(path: string): boolean {
+	return path.split("/").some(segment => EXCLUDED_DIRS.includes(segment));
+}
 
 /** 已打开的文档 (可能是脏的); 索引优先用编辑器内容而不是磁盘内容。 */
 function openDocumentText(uri: string): string | undefined {
@@ -189,6 +206,9 @@ export function createStyleFileSource(): StyleFileSource {
 			const watchers = globs.map(glob => vscode.workspace.createFileSystemWatcher(glob));
 			const disposables: vscode.Disposable[] = [...watchers];
 			const emit = (uri: vscode.Uri, kind: StyleFileEvent["kind"]): void => {
+				// 与 list() 的 INDEX_EXCLUDE 同一排除范围: watcher 没有单独排除这些目录时,
+				// 生成目录里的产物也会进来污染变量表。
+				if (isInExcludedDir(uri.path)) return;
 				if (!hasAllowedExtension(uri.path)) return;
 				listener({ uri: uri.toString(), kind });
 			};
