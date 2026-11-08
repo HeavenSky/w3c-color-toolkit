@@ -10,7 +10,7 @@ This page shows how to change the marker drawn on colors, which syntaxes get one
 
 | Value                            | What it draws                                                 |
 | -------------------------------- | ------------------------------------------------------------- |
-| `underline` (default)            | Underline in the color                                        |
+| `underline`                      | Underline in the color                                        |
 | `background`                     | Filled background behind the text, with a readable foreground |
 | `foreground`                     | Colors the text itself                                        |
 | `outline`                        | 2px outline around the value                                  |
@@ -33,7 +33,7 @@ Hover and highlighting share one field list, so turning a field off removes it f
 | Non-CSS representations | hover only                 | `hsv`, `cmyk`                                                                                                                                                                                                                                                                                          |
 | Extra information       | hover only                 | `preview`, `source`, `spec-level`, `diagnostics`, `alpha`\*, `gamut`\*, `contrast-on-white`\*, `contrast-on-black`\*                                                                                                                                                                                   |
 
-† Needs `cssColorHdr` in `w3cColorToolkit.experimental`. \* Off by default; add it to `fields.enabled` or tick it in _Configure Color Fields_.
+† Needs `cssColorHdr` in `w3cColorToolkit.experimental`. \* Enable it in `fields.enabled` or tick it in _Configure Color Fields_ before it appears.
 
 - `fields.enabled` set to `null` keeps the default list; exclusions in `fields.excluded` always win.
 - Syntax the field list does not know is always highlighted, so a newly supported syntax never loses its marker silently.
@@ -48,11 +48,11 @@ A few more options decide what the scanner looks at:
 | `advanced.highlight.hexAlphaOrder`                | Read 8-digit hex as `#RRGGBBAA` (`rgba`) or `#AARRGGBB` (`argb`)                                                                       |
 | `advanced.highlight.maxMatchesPerDocument`        | Stop highlighting after this many colors; nested colors count separately, so `var(--a, #fff)` uses two                                 |
 
-`advanced.highlight.hexAlphaOrder` applies to eight-digit Hex both on its own and inside color functions. Hover rows, conversion and the picker generate eight-digit Hex in the same order: with `argb`, half-transparent red is `#80ff0000`; with the default `rgba`, it is `#ff000080`. Three-, four- and six-digit Hex keep their usual interpretation.
+`advanced.highlight.hexAlphaOrder` applies to eight-digit Hex both on its own and inside color functions. Hover rows, conversion and the picker generate eight-digit Hex in the same order: with `argb`, half-transparent red is `#80ff0000`; with `rgba`, it is `#ff000080`. Three-, four- and six-digit Hex keep their usual interpretation.
 
 ## Change what the hover shows
 
-The hover lists rows in the order of `fields.enabled`: by default the preview, the source text, one row per CSS format, `hsv` and `cmyk`, then the specification level and parser notes. For `oklch(70% 0.2 30)` the first rows read:
+The hover lists rows in the order of `fields.enabled`: the preview, the source text, one row per CSS format, `hsv` and `cmyk`, then the specification level and parser notes. For `oklch(70% 0.2 30)` the first rows read:
 
 ```text
 Source: oklch(70% 0.2 30)
@@ -69,4 +69,4 @@ The preview is a local SVG built only from sanitized numbers; the source text is
 
 ## Preview wide-gamut and HDR colors
 
-Previews are mapped into sRGB, while the hover keeps the original value and states whether it was mapped. Wide-gamut colors use the CSS gamut-mapping algorithm, and HDR colors are tone mapped with `advanced.highlight.hdrToneMapping` (`reinhard` by default, or `clip`, `none`) and flagged as tone mapped. `light-dark()` follows `advanced.contextualPreview`; see [Supported color syntax](./color-support.md#values-that-depend-on-context).
+Previews are mapped into sRGB, while the hover keeps the original value and states whether it was mapped. Wide-gamut colors use the CSS gamut-mapping algorithm, and HDR colors are tone mapped with `advanced.highlight.hdrToneMapping` (`reinhard`, `clip` or `none`) and flagged as tone mapped. `light-dark()` follows `advanced.contextualPreview`; see [Supported color syntax](./color-support.md#values-that-depend-on-context).

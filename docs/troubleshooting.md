@@ -21,11 +21,11 @@ This page helps you fix a color that is missing, doubled, refused or stale; it a
 Check these causes in order of likelihood:
 
 1. `w3cColorToolkit.highlight` is `off`.
-2. The file is hidden by `advanced.disable.fileNames` or `advanced.disable.languageIds`; the defaults hide `*.min.*`, `*.map`, log files and plain text.
+2. The file is hidden by `advanced.disable.fileNames` or `advanced.disable.languageIds`; check both lists in the Settings UI.
 3. The field for that syntax is off in _Configure Color Fields_.
 4. The value depends on context, such as `currentColor` or a variable with several definitions; see [Supported color syntax](./color-support.md#values-that-depend-on-context).
-5. The document is longer than `advanced.disable.maxFileSizeMb` (about 307 KiB by default).
-6. The document has more colors than `advanced.highlight.maxMatchesPerDocument` (600 by default).
+5. The document is longer than `advanced.disable.maxFileSizeMb`.
+6. The document has more colors than `advanced.highlight.maxMatchesPerDocument`.
 7. It is a bare color name such as `red` outside CSS-like languages, and `advanced.highlight.matchWords` is `css-like`.
 
 The log names the reason a file is hidden; raise the matching limit or narrow the matching list.

@@ -34,54 +34,6 @@ export interface SettingDefinition {
 	readonly nlsKey: string;
 }
 
-/** 暴露层: 出现在设置界面的 7 个键。 */
-export const EXPOSED_SETTINGS: readonly SettingDefinition[] = Object.freeze([
-	{ key: "enabled", type: "boolean", default: true, nlsKey: "config.enabled" },
-	{
-		key: "highlight",
-		type: "string",
-		default: "underline",
-		enum: [
-			"off",
-			"background",
-			"foreground",
-			"outline",
-			"underline",
-			"dot-before",
-			"dot-after",
-			"square-before",
-			"square-after",
-		],
-		nlsKey: "config.highlight",
-	},
-	{ key: "info", type: "boolean", default: true, nlsKey: "config.info" },
-	{
-		key: "convertSyntax",
-		type: "string",
-		default: "legacy",
-		enum: ["modern", "legacy"],
-		nlsKey: "config.convertSyntax",
-	},
-	{
-		key: "precision",
-		type: "integer",
-		default: 3,
-		minimum: 1,
-		maximum: 10,
-		nlsKey: "config.precision",
-	},
-	{
-		key: "experimental",
-		type: "string[]",
-		// 默认开启两项草案支持。注意这与"草案可能变化"的风险并存:
-		// Color 6 规范自述尚未准备实现, HDR 的百分比参考值仍是假设值。
-		default: ["cssColor6", "cssColorHdr"],
-		enum: ["cssColor6", "cssColorHdr"],
-		nlsKey: "config.experimental",
-	},
-	{ key: ADVANCED_KEY, type: "string", default: {}, nlsKey: "config.advanced" },
-]);
-
 /** 内置层: 只能通过 `advanced` 覆盖的 34 项。 */
 export const ADVANCED_SETTINGS: readonly SettingDefinition[] = Object.freeze([
 	// 隐身 (3): 三条件是或关系, 任一命中就完全不介入该文件。
@@ -326,18 +278,12 @@ export const ADVANCED_SETTINGS: readonly SettingDefinition[] = Object.freeze([
 	},
 ]);
 
-export const EXPOSED_KEYS: readonly string[] = Object.freeze(EXPOSED_SETTINGS.map(s => s.key));
 export const ADVANCED_KEYS: readonly string[] = Object.freeze(ADVANCED_SETTINGS.map(s => s.key));
 
 const advancedByKey = new Map(ADVANCED_SETTINGS.map(setting => [setting.key, setting]));
-const exposedByKey = new Map(EXPOSED_SETTINGS.map(setting => [setting.key, setting]));
 
 export function advancedSetting(key: string): SettingDefinition | undefined {
 	return advancedByKey.get(key);
-}
-
-export function isExposedKey(key: string): boolean {
-	return exposedByKey.has(key);
 }
 
 /** 内置层的完整默认值。 */
@@ -345,4 +291,66 @@ export function advancedDefaults(): Record<string, unknown> {
 	const defaults: Record<string, unknown> = {};
 	for (const setting of ADVANCED_SETTINGS) defaults[setting.key] = setting.default;
 	return defaults;
+}
+
+/**
+ * 暴露层: 出现在设置界面的 7 个键。
+ *
+ * 声明在 `advancedDefaults` 之后, 使 `advanced` 的父对象 `default` 能直接取完整
+ * 内置默认值: Settings UI 不为含嵌套对象或 nullable 值的 object 设置渲染子项默认值,
+ * 父 `default` 是默认值唯一可见的地方, 必须是实际生效的完整默认对象而不是 `{}` 占位。
+ */
+export const EXPOSED_SETTINGS: readonly SettingDefinition[] = Object.freeze([
+	{ key: "enabled", type: "boolean", default: true, nlsKey: "config.enabled" },
+	{
+		key: "highlight",
+		type: "string",
+		default: "underline",
+		enum: [
+			"off",
+			"background",
+			"foreground",
+			"outline",
+			"underline",
+			"dot-before",
+			"dot-after",
+			"square-before",
+			"square-after",
+		],
+		nlsKey: "config.highlight",
+	},
+	{ key: "info", type: "boolean", default: true, nlsKey: "config.info" },
+	{
+		key: "convertSyntax",
+		type: "string",
+		default: "legacy",
+		enum: ["modern", "legacy"],
+		nlsKey: "config.convertSyntax",
+	},
+	{
+		key: "precision",
+		type: "integer",
+		default: 3,
+		minimum: 1,
+		maximum: 10,
+		nlsKey: "config.precision",
+	},
+	{
+		key: "experimental",
+		type: "string[]",
+		// 默认开启两项草案支持。注意这与"草案可能变化"的风险并存:
+		// Color 6 规范自述尚未准备实现, HDR 的百分比参考值仍是假设值。
+		default: ["cssColor6", "cssColorHdr"],
+		enum: ["cssColor6", "cssColorHdr"],
+		nlsKey: "config.experimental",
+	},
+	{ key: ADVANCED_KEY, type: "string", default: advancedDefaults(), nlsKey: "config.advanced" },
+]);
+
+const exposedByKey = new Map(EXPOSED_SETTINGS.map(setting => [setting.key, setting]));
+
+export const EXPOSED_KEYS: readonly string[] = Object.freeze(EXPOSED_SETTINGS.map(s => s.key));
+
+export function isExposedKey(key: string): boolean {
+	return exposedByKey.has(key);
 }

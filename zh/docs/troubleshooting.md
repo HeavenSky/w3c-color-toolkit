@@ -21,11 +21,11 @@
 按可能性从高到低排查：
 
 1. `w3cColorToolkit.highlight` 为 `off`。
-2. 文件被 `advanced.disable.fileNames` 或 `advanced.disable.languageIds` 排除；默认会排除 `*.min.*`、`*.map`、日志文件和纯文本。
+2. 文件被 `advanced.disable.fileNames` 或 `advanced.disable.languageIds` 排除；在设置界面核对这两个列表。
 3. 该语法的字段在「配置颜色字段」里被关掉了。
 4. 这个值依赖上下文，例如 `currentColor` 或有多处定义的变量，见[支持的颜色语法](./color-support.md#依赖上下文的值)。
-5. 文档长度超过 `advanced.disable.maxFileSizeMb`（默认约 307 KiB）。
-6. 文档里的颜色多于 `advanced.highlight.maxMatchesPerDocument`（默认 600）。
+5. 文档长度超过 `advanced.disable.maxFileSizeMb`。
+6. 文档里的颜色多于 `advanced.highlight.maxMatchesPerDocument`。
 7. 这是非类 CSS 语言里的 `red` 这类裸颜色名，而 `advanced.highlight.matchWords` 仍是 `css-like`。
 
 文件被排除的原因会写进日志；调大对应的上限，或收窄对应的列表即可。

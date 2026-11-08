@@ -20,7 +20,7 @@
 
 **取值随元素、主题或显示器变化的颜色，一律不用臆测值显示。** `currentColor`、19 个系统颜色、23 个已弃用的系统颜色、`light-dark()`、未解析的 `var()`、没有 `fallback` 的自定义 `@color-profile`，以及非静态的 alpha，插件都把它们视为依赖上下文的值。它们不参与转换；除非适用下面的预览假设，也不会高亮。悬停会说明这个值依赖什么，已弃用的系统颜色还会给出替代关键字。
 
-- `light-dark()` 按 `advanced.contextualPreview` 选定的分支预览。默认值 `auto` 跟随当前编辑器主题，切换主题后重新渲染；`light` 和 `dark` 固定分支，`off` 关闭预览。悬停会把结果标注为假设值。
+- `light-dark()` 按 `advanced.contextualPreview` 选定的分支预览。`auto` 跟随当前编辑器主题，切换主题后重新渲染；`light` 和 `dark` 固定分支，`off` 关闭预览。悬停会把结果标注为假设值。
 - `hdr-color()` 取决于显示器的 HDR 余量，即使开启 HDR 草案也仍然依赖上下文，除非把 `advanced.experimental.hdrAssumedHeadroom` 设为大于 `0` 的值。
 
 ## 近似计算

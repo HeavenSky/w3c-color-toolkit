@@ -120,8 +120,8 @@ const ADVANCED_INTRO = {
 		'Tip: type `"` inside the object for completion, or pick the ' +
 			'"All advanced options" snippet to insert every key with its default.',
 		"",
-		"| Key | Type / values | Default | Description |",
-		"| --- | --- | --- | --- |",
+		"| Key | Type / values | Description |",
+		"| --- | --- | --- |",
 	],
 	"zh-cn": [
 		"内置选项的增量覆盖。键为**扁平点分路径**; 未出现的键保持默认值。" +
@@ -130,17 +130,18 @@ const ADVANCED_INTRO = {
 		'提示: 在对象内输入 `"` 可获得补全, 或选择"All advanced options"模板' +
 			"一次插入全部键及其默认值。",
 		"",
-		"| 键 | 类型 / 取值 | 默认值 | 说明 |",
-		"| --- | --- | --- | --- |",
+		"| 键 | 类型 / 取值 | 说明 |",
+		"| --- | --- | --- |",
 	],
 };
 
 /**
  * 生成 `advanced` 的参考表格。
  *
- * 键名、类型/取值、默认值与说明四列全部写入, 使用户在设置界面和 settings.json
- * 悬停时都能直接看到全部可用项。中英文各生成一份, 通过 nls 覆盖整段,
- * 因此中文界面看到的是中文表格。
+ * 键名、类型/取值与说明三列; 不带默认值列 —— 默认值的唯一展示处是 `default`
+ * 字段本身 (Settings UI / Feature Contributions 渲染), 表格再抄一份就违反
+ * 「说明文案不复述默认值」, 且会与 `default` 漂移。中英文各生成一份,
+ * 通过 nls 覆盖整段, 因此中文界面看到的是中文表格。
  */
 function advancedReferenceMarkdown(advancedSettings, locale, descriptions) {
 	const lines = [...ADVANCED_INTRO[locale]];
@@ -149,20 +150,24 @@ function advancedReferenceMarkdown(advancedSettings, locale, descriptions) {
 		const group = groupOf(setting.key);
 		if (group !== currentGroup) {
 			currentGroup = group;
-			lines.push(`| **${group}** | | | |`);
+			lines.push(`| **${group}** | | |`);
 		}
 		const description = (descriptions[setting.nlsKey] ?? "").replace(/\|/g, "\\|");
-		lines.push(
-			`| \`${setting.key}\` | ${typeLabel(setting)} | \`${JSON.stringify(setting.default)}\` | ${description} |`
-		);
+		lines.push(`| \`${setting.key}\` | ${typeLabel(setting)} | ${description} |`);
 	}
 	return lines.join("\n");
 }
 
-/** settings.json 内可插入的模板。 */
-function advancedSnippets(advancedSettings) {
+/** 内置层的完整默认对象; 父对象 `default` 与全量 snippet 共用同一份构造。 */
+function advancedFullDefaults(advancedSettings) {
 	const full = {};
 	for (const setting of advancedSettings) full[setting.key] = setting.default;
+	return full;
+}
+
+/** settings.json 内可插入的模板。 */
+function advancedSnippets(advancedSettings) {
+	const full = advancedFullDefaults(advancedSettings);
 	return [
 		{
 			label: "All advanced options (with defaults)",
@@ -196,7 +201,9 @@ function buildContributes(sources) {
 			properties[key] = {
 				type: "object",
 				scope: "resource",
-				default: {},
+				// 父对象 default 必须是完整实际默认对象: Settings UI 不渲染 object 设置的
+				// 子项默认值, 父 default 是用户唯一看得见默认值的地方, `{}` 占位会静默漂移。
+				default: advancedFullDefaults(ADVANCED_SETTINGS),
 				additionalProperties: false,
 				properties: advancedProperties,
 				// markdownDescription 走 nls: 两种语言各有一份完整参考表格

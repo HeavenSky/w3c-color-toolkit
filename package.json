@@ -130,7 +130,50 @@
         "w3cColorToolkit.advanced": {
           "type": "object",
           "scope": "resource",
-          "default": {},
+          "default": {
+            "disable.maxFileSizeMb": 0.3,
+            "disable.fileNames": [
+              "*.min.*",
+              "*.map"
+            ],
+            "disable.languageIds": [
+              "log",
+              "plaintext"
+            ],
+            "highlight.markRuler": true,
+            "highlight.matchWords": "css-like",
+            "highlight.hexAlphaOrder": "rgba",
+            "highlight.maxMatchesPerDocument": 600,
+            "highlight.hdrToneMapping": "reinhard",
+            "colorPicker.mode": "dedupe",
+            "colorPicker.dedupeLanguages": [],
+            "fields.enabled": null,
+            "fields.excluded": [],
+            "info.previewSize": "small",
+            "info.previewShape": "rectangle",
+            "info.showDiagnostics": true,
+            "info.showSpecLevel": true,
+            "convert.enabled": true,
+            "convert.alphaLoss": "reject",
+            "convert.missingComponentLoss": "confirm",
+            "convert.namedColorFallback": "reject",
+            "convert.recentFirst": true,
+            "output.gamutMapping": "css",
+            "output.hexCase": "lower",
+            "scan.comments": true,
+            "scan.strings": true,
+            "contextualPreview": "auto",
+            "variables.resolve": true,
+            "variables.lookupGlobs": [
+              "**/*.{css,scss,sass,less}"
+            ],
+            "variables.maxIndexedFiles": 2000,
+            "variables.languageIds": null,
+            "variables.maxResolveDepth": 20,
+            "experimental.hdrAssumedHeadroom": 0,
+            "coexistence.notify": true,
+            "logLevel": "warn"
+          },
           "additionalProperties": false,
           "properties": {
             "disable.maxFileSizeMb": {

@@ -20,7 +20,7 @@ Both drafts are switched through `w3cColorToolkit.experimental`; their values an
 
 **A value that depends on the element, the theme or the display is never shown with a made-up color.** `currentColor`, the 19 system colors, the 23 deprecated system colors, `light-dark()`, an unresolved `var()`, a custom `@color-profile` without `fallback`, and alpha that is not static are recognized as contextual. They are not converted and, unless one of the preview assumptions below applies, not highlighted; the hover explains what the value depends on, and deprecated system colors also show their replacement.
 
-- `light-dark()` previews the branch chosen by `advanced.contextualPreview`. The default `auto` follows the current editor theme and re-renders when you switch themes; `light` and `dark` fix the branch, and `off` disables the preview. The hover labels the result as assumed.
+- `light-dark()` previews the branch chosen by `advanced.contextualPreview`. With `auto`, the branch follows the current editor theme and re-renders when you switch themes; `light` and `dark` fix the branch, and `off` disables the preview. The hover labels the result as assumed.
 - `hdr-color()` depends on the display's HDR headroom, so it stays contextual even with the HDR draft on, unless you set `advanced.experimental.hdrAssumedHeadroom` above `0`.
 
 ## Approximations

@@ -121,13 +121,25 @@ describe("配置贡献点一致性", () => {
 	it("advanced 提供完整的可用项参考: 表格 + 可插入模板 + 逐键说明", () => {
 		const advanced = properties["w3cColorToolkit.advanced"];
 
-		// 1. 参考表格: 每个内置键都在表格里出现, 且带默认值。
+		// 1. 参考表格: 每个内置键都在表格里出现; 表格固定三列 (键 / 类型取值 / 说明),
+		//    不带默认值列 —— 默认值的唯一展示处是 default 字段, 表格再抄一份会漂移。
 		for (const locale of [nlsEn, nlsZh]) {
 			const table = locale["config.advanced"] as string;
 			expect(typeof table).toBe("string");
 			for (const setting of ADVANCED_SETTINGS) {
 				expect(table, `参考表格缺少 ${setting.key}`).toContain(`\`${setting.key}\``);
-				expect(table, `参考表格缺少 ${setting.key} 的默认值`).toContain(
+			}
+			for (const line of table.split("\n")) {
+				if (!line.startsWith("|")) continue;
+				const cells = line.split(/(?<!\\)\|/).length - 2;
+				expect(cells, `表格应为三列: ${line}`).toBe(3);
+			}
+			// 枚举字符串会作为取值出现在类型列, 不属于默认值复述; null 出现在说明里是
+			// "null 表示什么"的语义, 同样不算复述。两者跳过。
+			for (const setting of ADVANCED_SETTINGS) {
+				if (setting.type === "string" && setting.enum) continue;
+				if (setting.type === "string[]|null") continue;
+				expect(table, `${setting.key} 的默认值不应出现在参考表格`).not.toContain(
 					`\`${JSON.stringify(setting.default)}\``
 				);
 			}

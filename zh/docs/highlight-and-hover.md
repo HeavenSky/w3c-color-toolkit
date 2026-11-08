@@ -10,7 +10,7 @@
 
 | 取值                             | 效果                                         |
 | -------------------------------- | -------------------------------------------- |
-| `underline`（默认）              | 用该颜色画下划线                             |
+| `underline`                      | 用该颜色画下划线                             |
 | `background`                     | 给文字铺上背景色，并自动挑一个看得清的前景色 |
 | `foreground`                     | 直接给文字上色                               |
 | `outline`                        | 在值外画 2px 描边                            |
@@ -33,7 +33,7 @@
 | 非 CSS 表示   | 仅悬停       | `hsv`、`cmyk`                                                                                                                                                                                                                                                                                          |
 | 附加信息      | 仅悬停       | `preview`、`source`、`spec-level`、`diagnostics`、`alpha`\*、`gamut`\*、`contrast-on-white`\*、`contrast-on-black`\*                                                                                                                                                                                   |
 
-† 需要在 `w3cColorToolkit.experimental` 中启用 `cssColorHdr`。\* 默认关闭；把它加进 `fields.enabled`，或在「配置颜色字段」里勾选。
+† 需要在 `w3cColorToolkit.experimental` 中启用 `cssColorHdr`。\* 把它加进 `fields.enabled`，或在「配置颜色字段」里勾选，它才会出现。
 
 - `fields.enabled` 为 `null` 时使用默认列表；`fields.excluded` 中的排除项总是优先。
 - 字段表不认识的语法一律高亮，新支持的语法不会悄悄丢掉标记。
@@ -48,11 +48,11 @@
 | `advanced.highlight.hexAlphaOrder`                | 8 位 hex 按 `#RRGGBBAA`（`rgba`）还是 `#AARRGGBB`（`argb`）解读                                                                                          |
 | `advanced.highlight.maxMatchesPerDocument`        | 单个文档高亮到这个数量就停止；嵌套颜色分别计数，所以 `var(--a, #fff)` 算两个                                                                             |
 
-`advanced.highlight.hexAlphaOrder` 同时作用于独立的 8 位 Hex 和颜色函数内的 8 位 Hex。悬停行、转换和取色器也按同一顺序生成 8 位 Hex：使用 `argb` 时，半透明红色写作 `#80ff0000`；使用默认的 `rgba` 时，写作 `#ff000080`。3 位、4 位和 6 位 Hex 的解读方式不变。
+`advanced.highlight.hexAlphaOrder` 同时作用于独立的 8 位 Hex 和颜色函数内的 8 位 Hex。悬停行、转换和取色器也按同一顺序生成 8 位 Hex：使用 `argb` 时，半透明红色写作 `#80ff0000`；使用 `rgba` 时，写作 `#ff000080`。3 位、4 位和 6 位 Hex 的解读方式不变。
 
 ## 调整悬停显示的内容
 
-悬停按 `fields.enabled` 的顺序列出各行：默认依次是预览色块、原文、每种 CSS 格式各一行、`hsv` 与 `cmyk`，最后是规范层级和解析提示。以 `oklch(70% 0.2 30)` 为例，前几行是：
+悬停按 `fields.enabled` 的顺序列出各行：依次是预览色块、原文、每种 CSS 格式各一行、`hsv` 与 `cmyk`，最后是规范层级和解析提示。以 `oklch(70% 0.2 30)` 为例，前几行是：
 
 ```text
 原始语法: oklch(70% 0.2 30)
@@ -69,4 +69,4 @@ hsl(): hsl(6.66, 100%, 65.8%)
 
 ## 预览广色域与 HDR 颜色
 
-预览一律映射到 sRGB，悬停里仍保留原值，并标明是否经过映射。广色域颜色使用 CSS 规定的色域映射算法；HDR 颜色按 `advanced.highlight.hdrToneMapping` 做色调映射（默认 `reinhard`，也可选 `clip`、`none`），并标注为已色调映射。`light-dark()` 的预览取决于 `advanced.contextualPreview`，见[支持的颜色语法](./color-support.md#依赖上下文的值)。
+预览一律映射到 sRGB，悬停里仍保留原值，并标明是否经过映射。广色域颜色使用 CSS 规定的色域映射算法；HDR 颜色按 `advanced.highlight.hdrToneMapping` 做色调映射（`reinhard`、`clip` 或 `none`），并标注为已色调映射。`light-dark()` 的预览取决于 `advanced.contextualPreview`，见[支持的颜色语法](./color-support.md#依赖上下文的值)。
