@@ -7,7 +7,7 @@
  * CSSTools 4.1.10 实测不解析 `wcag2`、`wcag2()` 与 `color-layers()`,
  * 因此这里在 component value 树上自行解析。
  */
-import { contrastRatio } from "./colorjs-bridge.js";
+import { buildResolved, contrastRatio } from "./colorjs-bridge.js";
 import {
 	functionName,
 	isFunctionNode,
@@ -76,26 +76,26 @@ export function selectContrastColor(
 ):
 	| { readonly chosen: ResolvedColor; readonly ratio: number; readonly meetsTarget: boolean }
 	| undefined {
-	if (candidates.length === 0) return undefined;
-	let best = candidates[0];
-	let bestRatio = contrastRatio(base, candidates[0]);
-	for (const candidate of candidates.slice(1)) {
+	let best: ResolvedColor | undefined;
+	let bestRatio = -Infinity;
+	for (const candidate of candidates) {
 		const ratio = contrastRatio(base, candidate);
-		if (target && ratio >= target.target && bestRatio < target.target) {
-			best = candidate;
-			bestRatio = ratio;
-			continue;
-		}
+		if (target && ratio >= target.target)
+			return { chosen: candidate, ratio, meetsTarget: true };
 		if (ratio > bestRatio) {
 			best = candidate;
 			bestRatio = ratio;
 		}
 	}
-	return {
-		chosen: best,
-		ratio: bestRatio,
-		meetsTarget: target ? bestRatio >= target.target : true,
-	};
+	if (!target) return best ? { chosen: best, ratio: bestRatio, meetsTarget: true } : undefined;
+
+	const white = buildResolved({ cssSpace: "srgb", channels: [1, 1, 1], alpha: 1 });
+	const black = buildResolved({ cssSpace: "srgb", channels: [0, 0, 0], alpha: 1 });
+	const whiteRatio = contrastRatio(base, white);
+	const blackRatio = contrastRatio(base, black);
+	const useWhite = whiteRatio >= target.target || whiteRatio >= blackRatio;
+	const ratio = useWhite ? whiteRatio : blackRatio;
+	return { chosen: useWhite ? white : black, ratio, meetsTarget: ratio >= target.target };
 }
 
 export interface ColorLayersResult {
@@ -132,27 +132,31 @@ export function compositeLayers(
 }
 
 function sourceOver(source: ResolvedColor, backdrop: ResolvedColor): ResolvedColor {
-	const alpha = source.alpha + backdrop.alpha * (1 - source.alpha);
+	const sourceAlpha = Number.isNaN(source.alpha) ? 0 : source.alpha;
+	const backdropAlpha = Number.isNaN(backdrop.alpha) ? 0 : backdrop.alpha;
+	const alpha = sourceAlpha + backdropAlpha * (1 - sourceAlpha);
 	if (alpha === 0) {
 		return {
 			...source,
 			xyzD50: [0, 0, 0],
+			originalSpace: "xyz-d50",
 			alpha: 0,
 			missingComponents: [],
 			originalChannels: [0, 0, 0],
 		};
 	}
 	const blend = (a: number, b: number): number =>
-		(a * source.alpha + b * backdrop.alpha * (1 - source.alpha)) / alpha;
+		(a * sourceAlpha + b * backdropAlpha * (1 - sourceAlpha)) / alpha;
+	const coords = [
+		blend(source.xyzD50[0], backdrop.xyzD50[0]),
+		blend(source.xyzD50[1], backdrop.xyzD50[1]),
+		blend(source.xyzD50[2], backdrop.xyzD50[2]),
+	] as const;
 	return {
-		xyzD50: [
-			blend(source.xyzD50[0], backdrop.xyzD50[0]),
-			blend(source.xyzD50[1], backdrop.xyzD50[1]),
-			blend(source.xyzD50[2], backdrop.xyzD50[2]),
-		],
+		xyzD50: coords,
 		alpha,
 		originalSpace: "xyz-d50",
-		originalChannels: [null, null, null],
+		originalChannels: coords,
 		missingComponents: [],
 		approximate: source.approximate || backdrop.approximate,
 		hdrToneMapped: source.hdrToneMapped || backdrop.hdrToneMapped,

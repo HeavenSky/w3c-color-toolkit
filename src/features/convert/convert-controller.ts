@@ -26,9 +26,13 @@ import {
 	type ConvertPolicy,
 	type ConvertRejection,
 } from "./presentations.js";
+import { writableMatchCheck } from "./writable-match.js";
 
 interface PlannedEdit {
 	readonly range: vscode.Range;
+	readonly start: number;
+	readonly end: number;
+	readonly raw: string;
 	readonly text: string;
 }
 
@@ -70,17 +74,26 @@ export class ConvertController {
 	}
 
 	/** 收集当前编辑器需要处理的 match; 未命中颜色的空选区记入 `missedLines`。 */
-	private collectMatches(editor: vscode.TextEditor): {
+	private async collectMatches(
+		editor: vscode.TextEditor,
+		selections: readonly vscode.Selection[]
+	): Promise<{
 		readonly matches: readonly { match: ColorMatch; range: vscode.Range }[];
 		readonly missedLines: readonly number[];
-	} {
+	}> {
 		const document = editor.document;
-		this.manager.ensure(document);
+		const snapshot = await this.manager.ensure(document);
 		const index = this.manager.indexOf(document);
+		if (
+			!snapshot ||
+			snapshot !== index?.current ||
+			snapshot.documentVersion !== document.version
+		)
+			return { matches: [], missedLines: [] };
 		const out: { match: ColorMatch; range: vscode.Range }[] = [];
 		const missedLines: number[] = [];
 
-		for (const selection of editor.selections) {
+		for (const selection of selections) {
 			if (selection.isEmpty) {
 				const match = index?.findAtOffset(document.offsetAt(selection.active));
 				if (match) {
@@ -128,20 +141,26 @@ export class ConvertController {
 
 	/** Quick Pick 入口。 */
 	async convertWithPicker(editor: vscode.TextEditor, copyOnly = false): Promise<void> {
-		const config = this.getConfig(editor.document);
+		const document = editor.document;
+		const version = document.version;
+		const selections = editor.selections;
+		const config = this.getConfig(document);
 		// 隐身文档上静默无操作: 闸门必须在任何 showInformationMessage 之前, 否则会弹出
 		// "光标处没有颜色", 而隐身的语义是这个扩展在这里根本不存在。
 		if (isDocumentHidden(editor.document, config)) return;
 		if (!config.convertEnabled) return;
 
-		const { matches } = this.collectMatches(editor);
+		const { matches } = await this.collectMatches(editor, selections);
+		if (editor.document !== document || document.version !== version) return;
 		if (matches.length === 0) {
 			void vscode.window.showInformationMessage(t("ui.noColorAtCursor"));
 			return;
 		}
 
 		const first = matches[0];
-		const source = convertSource(first.match, this.policy(config, false));
+		const source = writableMatchCheck(document.getText(), document.languageId)(first.match)
+			? convertSource(first.match, this.policy(config, false))
+			: { rejection: { kind: "invalid" } as const };
 		if ("rejection" in source) {
 			this.reportRejections([{ line: first.range.start.line, rejection: source.rejection }]);
 			return;
@@ -159,17 +178,39 @@ export class ConvertController {
 		if (!target) return;
 
 		await this.recent.push(target);
-		if (copyOnly) await this.copy(editor, target);
-		else await this.convertTo(editor, target);
+		if (editor.document !== document || document.version !== version) {
+			void vscode.window.showWarningMessage(t("convert.documentChanged"));
+			return;
+		}
+		await this.execute(editor, target, copyOnly, selections);
 	}
 
 	/** 直达命令入口。 */
 	async convertTo(editor: vscode.TextEditor, target: TargetFormat): Promise<void> {
-		const config = this.getConfig(editor.document);
-		if (isDocumentHidden(editor.document, config)) return;
-		if (!config.convertEnabled) return;
+		await this.execute(editor, target, false);
+	}
 
-		const { matches, missedLines } = this.collectMatches(editor);
+	/** 复制到剪贴板, 不修改文档。 */
+	async copy(editor: vscode.TextEditor, target: TargetFormat): Promise<void> {
+		await this.execute(editor, target, true);
+	}
+
+	private async execute(
+		editor: vscode.TextEditor,
+		target: TargetFormat,
+		copyOnly: boolean,
+		selections: readonly vscode.Selection[] = editor.selections
+	): Promise<void> {
+		const document = editor.document;
+		const version = document.version;
+		const config = this.getConfig(document);
+		if (isDocumentHidden(document, config) || !config.convertEnabled) return;
+
+		const { matches, missedLines } = await this.collectMatches(editor, selections);
+		if (editor.document !== document || document.version !== version) {
+			void vscode.window.showWarningMessage(t("convert.documentChanged"));
+			return;
+		}
 		if (matches.length === 0) {
 			void vscode.window.showInformationMessage(t("ui.noColorAtCursor"));
 			return;
@@ -177,6 +218,8 @@ export class ConvertController {
 
 		const options = this.serializerOptions(config);
 		const edits: PlannedEdit[] = [];
+		const policy = this.policy(config, false);
+		const isWritable = writableMatchCheck(document.getText(), document.languageId);
 		// 未命中颜色的空选区按失败处理, 与其他拒绝一起阻断整次写入。
 		const failures: FailedSelection[] = missedLines.map(line => ({
 			line,
@@ -185,23 +228,26 @@ export class ConvertController {
 		const confirmations = new Set<"alpha-loss" | "missing-component-loss">();
 
 		for (const entry of matches) {
-			const source = convertSource(entry.match, this.policy(config, false));
+			const source =
+				entry.match.resolution !== "invalid" && isWritable(entry.match)
+					? convertSource(entry.match, policy)
+					: { rejection: { kind: "invalid" } as const };
 			if ("rejection" in source) {
 				failures.push({ line: entry.range.start.line, rejection: source.rejection });
 				continue;
 			}
-			const preview = previewConversion(
-				source.resolved,
-				target,
-				options,
-				this.policy(config, false)
-			);
+			const preview = previewConversion(source.resolved, target, options, policy);
 			if (isRejection(preview)) {
 				failures.push({ line: entry.range.start.line, rejection: preview.rejection });
 				continue;
 			}
 			for (const item of preview.needsConfirmation) confirmations.add(item);
-			edits.push({ range: entry.range, text: preview.serialized.text });
+			edits.push({
+				...entry.match.range,
+				range: entry.range,
+				raw: entry.match.raw,
+				text: preview.serialized.text,
+			});
 		}
 
 		// 任一失败时不执行部分写入。
@@ -210,42 +256,43 @@ export class ConvertController {
 			return;
 		}
 
+		const distinct = [
+			...new Map(edits.map(edit => [`${edit.start}:${edit.end}`, edit])).values(),
+		];
+		const ordered = [...distinct].sort((a, b) => a.start - b.start);
+		if (
+			!copyOnly &&
+			ordered.some((edit, index) => index > 0 && edit.start < ordered[index - 1].end)
+		) {
+			void vscode.window.showWarningMessage(t("convert.overlappingSelections"));
+			return;
+		}
+
 		if (confirmations.size > 0 && !(await this.confirm(confirmations))) return;
-
-		await editor.edit(builder => {
-			for (const edit of edits) builder.replace(edit.range, edit.text);
-		});
-	}
-
-	/** 复制到剪贴板, 不修改文档。 */
-	async copy(editor: vscode.TextEditor, target: TargetFormat): Promise<void> {
-		const config = this.getConfig(editor.document);
-		if (isDocumentHidden(editor.document, config)) return;
-		const { matches } = this.collectMatches(editor);
-		if (matches.length === 0) {
-			void vscode.window.showInformationMessage(t("ui.noColorAtCursor"));
+		const currentText = document.getText();
+		if (
+			editor.document !== document ||
+			document.version !== version ||
+			distinct.some(edit => currentText.slice(edit.start, edit.end) !== edit.raw)
+		) {
+			void vscode.window.showWarningMessage(t("convert.documentChanged"));
 			return;
 		}
-		const options = this.serializerOptions(config);
-		const texts: string[] = [];
-		for (const entry of matches) {
-			const source = convertSource(entry.match, this.policy(config, false));
-			if ("rejection" in source) continue;
-			const preview = previewConversion(
-				source.resolved,
-				target,
-				options,
-				this.policy(config, false)
-			);
-			if (isRejection(preview)) continue;
-			texts.push(preview.serialized.text);
-		}
-		if (texts.length === 0) {
-			void vscode.window.showInformationMessage(t("convert.rejectedInvalid"));
+		if (copyOnly) {
+			const texts = distinct.map(edit => edit.text);
+			await vscode.env.clipboard.writeText(texts.join("\n"));
+			void vscode.window.showInformationMessage(t("ui.copied", texts.join(", ")));
 			return;
 		}
-		await vscode.env.clipboard.writeText(texts.join("\n"));
-		void vscode.window.showInformationMessage(t("ui.copied", texts.join(", ")));
+		try {
+			const applied = await editor.edit(builder => {
+				for (const edit of distinct) builder.replace(edit.range, edit.text);
+			});
+			if (applied) return;
+		} catch {
+			// 编辑操作被宿主拒绝时, 与返回 false 使用同一条提示。
+		}
+		void vscode.window.showWarningMessage(t("convert.editFailed"));
 	}
 
 	private async confirm(

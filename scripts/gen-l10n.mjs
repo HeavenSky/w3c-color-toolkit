@@ -6,11 +6,9 @@
  * 中文译文从 `scripts/l10n-zh-cn.mjs` 取值, 与 key 集必须一一对应, 由 `--check` 断言。
  */
 import { build } from "esbuild";
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { pathToFileURL } from "node:url";
 
 import { ZH_CN_RUNTIME } from "./l10n-zh-cn.mjs";
 
@@ -18,22 +16,17 @@ const ROOT = fileURLToPath(new URL("..", import.meta.url));
 const CHECK_ONLY = process.argv.includes("--check");
 
 async function loadStrings() {
-	const dir = await mkdtemp(join(tmpdir(), "w3c-color-toolkit-l10n-"));
-	const outfile = join(dir, "strings.mjs");
-	await build({
+	const result = await build({
 		entryPoints: [join(ROOT, "scripts/strings-entry.ts")],
-		outfile,
+		write: false,
 		bundle: true,
 		format: "esm",
 		platform: "node",
 		external: ["vscode"],
 		logLevel: "silent",
 	});
-	try {
-		return (await import(pathToFileURL(outfile).href)).RUNTIME_STRINGS;
-	} finally {
-		await rm(dir, { recursive: true, force: true });
-	}
+	const source = Buffer.from(result.outputFiles[0].contents).toString("base64");
+	return (await import(`data:text/javascript;base64,${source}`)).RUNTIME_STRINGS;
 }
 
 const strings = await loadStrings();

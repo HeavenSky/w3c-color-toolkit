@@ -66,7 +66,7 @@ const CONFIG = {
 } as unknown as RuntimeConfiguration;
 
 const TEXT = "a { color: #ff8800 }";
-const COLOR_OFFSET = 10;
+const COLOR_OFFSET = TEXT.indexOf("#");
 
 function documentStub(text: string) {
 	return {
@@ -94,14 +94,14 @@ function cursorAt(character: number) {
 	};
 }
 
-function editorOf(selections: readonly ReturnType<typeof cursorAt>[]) {
+function editorOf(selections: readonly ReturnType<typeof cursorAt>[], text = TEXT) {
 	interface ReplaceRecord {
 		range: { start: { character: number }; end: { character: number } };
 		text: string;
 	}
 	const replaces: ReplaceRecord[] = [];
 	const editor = {
-		document: documentStub(TEXT),
+		document: documentStub(text),
 		selections,
 		edit: vi.fn(
 			async (apply: (builder: { replace: (range: never, text: string) => void }) => void) => {
@@ -116,14 +116,18 @@ function editorOf(selections: readonly ReturnType<typeof cursorAt>[]) {
 function managerWith(index: {
 	findAtOffset: (offset: number) => ColorMatch | undefined;
 }): DocumentIndexManager {
-	return { ensure: () => undefined, indexOf: () => index } as unknown as DocumentIndexManager;
+	const current = { documentVersion: 1 };
+	return {
+		ensure: async () => current,
+		indexOf: () => ({ ...index, current }),
+	} as unknown as DocumentIndexManager;
 }
 
 function colorMatch(): ColorMatch {
 	const parsed = resolvedOf("#ff8800");
 	return {
 		raw: "#ff8800",
-		range: { start: COLOR_OFFSET, end: COLOR_OFFSET + 8 },
+		range: { start: COLOR_OFFSET, end: COLOR_OFFSET + "#ff8800".length },
 		syntax: "hex",
 		specLevel: "color-4",
 		experimental: false,
@@ -147,6 +151,7 @@ function controllerWith(
 describe("多光标转换的全有或全无", () => {
 	beforeEach(() => {
 		(vscode.window.showWarningMessage as unknown as ReturnType<typeof vi.fn>).mockClear();
+		vi.mocked(vscode.env.clipboard.writeText).mockClear();
 	});
 
 	it("未命中颜色的空选区记为失败, 阻断整次写入", async () => {
@@ -164,14 +169,14 @@ describe("多光标转换的全有或全无", () => {
 		expect(vscode.window.showWarningMessage).toHaveBeenCalledTimes(1);
 	});
 
-	it("全部选区命中时执行一次整批写入", async () => {
+	it("两个光标命中同一颜色时合并为一次写入", async () => {
 		const controller = controllerWith(managerWith({ findAtOffset: () => colorMatch() }));
 		const { editor, replaces } = editorOf([cursorAt(COLOR_OFFSET), cursorAt(COLOR_OFFSET + 2)]);
 
 		await controller.convertTo(editor as never, "hex");
 
 		expect(editor.edit).toHaveBeenCalledTimes(1);
-		expect(replaces).toHaveLength(2);
+		expect(replaces).toHaveLength(1);
 		expect(replaces[0].text).toBe("#ff8800");
 		expect(replaces[0].range.start.character).toBe(COLOR_OFFSET);
 	});
@@ -187,5 +192,85 @@ describe("多光标转换的全有或全无", () => {
 		await controller.convertTo(editor as never, "hex");
 
 		expect(replaces.map(edit => edit.text)).toEqual(["#80ff0000"]);
+	});
+
+	it("确认期间文档更新时放弃计划", async () => {
+		const match = { ...colorMatch(), resolved: resolvedOf("rgb(255 0 0 / 0.5)") };
+		const controller = controllerWith(managerWith({ findAtOffset: () => match }));
+		const { editor } = editorOf([cursorAt(COLOR_OFFSET)]);
+		vi.mocked(vscode.window.showWarningMessage).mockImplementationOnce(async () => {
+			Object.assign(editor.document, { version: 2 });
+			return "Convert" as never;
+		});
+		await controller.convertTo(editor as never, "named-color");
+		expect(editor.edit).not.toHaveBeenCalled();
+		expect(vscode.window.showWarningMessage).toHaveBeenLastCalledWith(
+			"The document changed. Select the colors again and retry."
+		);
+	});
+
+	it("宿主拒绝编辑时提示失败", async () => {
+		const controller = controllerWith(managerWith({ findAtOffset: colorMatch }));
+		const { editor } = editorOf([cursorAt(COLOR_OFFSET)]);
+		editor.edit.mockResolvedValueOnce(false);
+		await controller.convertTo(editor as never, "hex");
+		expect(vscode.window.showWarningMessage).toHaveBeenCalledWith(
+			"The editor could not apply the color conversion. Try again."
+		);
+	});
+
+	it("内外层颜色重叠时提示重新选择, 整批不写入", async () => {
+		const raw = "color-mix(in srgb, red, blue)";
+		const text = `a { color: ${raw}; }`;
+		const start = text.indexOf(raw);
+		const inner = text.indexOf("red");
+		const outer = { ...colorMatch(), raw, range: { start, end: start + raw.length } };
+		const nested = {
+			...colorMatch(),
+			raw: "red",
+			resolved: resolvedOf("red"),
+			range: { start: inner, end: inner + 3 },
+		};
+		const controller = controllerWith(
+			managerWith({ findAtOffset: offset => (offset === inner ? nested : outer) })
+		);
+		const { editor } = editorOf([cursorAt(start), cursorAt(inner)], text);
+		await controller.convertTo(editor as never, "hex");
+		expect(editor.edit).not.toHaveBeenCalled();
+		expect(vscode.window.showWarningMessage).toHaveBeenLastCalledWith(
+			"The selected colors overlap. Select separate color ranges and retry."
+		);
+	});
+
+	it.each([".red { color: blue }", "a { color: rgb(1 2 3"])(
+		"拒绝改写未完成的表达式或选择器 %s",
+		async text => {
+			const raw = text.startsWith(".") ? "red" : "rgb(1 2 3";
+			const start = text.indexOf(raw);
+			const match = { ...colorMatch(), raw, range: { start, end: start + raw.length } };
+			const controller = controllerWith(managerWith({ findAtOffset: () => match }));
+			const { editor } = editorOf([cursorAt(start)], text);
+			await controller.convertTo(editor as never, "hex");
+			expect(editor.edit).not.toHaveBeenCalled();
+			expect(vscode.window.showWarningMessage).toHaveBeenCalled();
+		}
+	);
+
+	it("复制复用确认和全选区验证", async () => {
+		const match = { ...colorMatch(), resolved: resolvedOf("rgb(255 0 0 / 0.5)") };
+		const controller = controllerWith(
+			managerWith({ findAtOffset: offset => (offset === COLOR_OFFSET ? match : undefined) })
+		);
+		const single = editorOf([cursorAt(COLOR_OFFSET)]);
+		await controller.copy(single.editor as never, "named-color");
+		expect(vscode.window.showWarningMessage).toHaveBeenCalled();
+		expect(vscode.env.clipboard.writeText).not.toHaveBeenCalled();
+		vi.mocked(vscode.window.showWarningMessage).mockResolvedValueOnce("Convert" as never);
+		await controller.copy(single.editor as never, "named-color");
+		expect(vscode.env.clipboard.writeText).toHaveBeenCalledWith("red");
+		vi.mocked(vscode.env.clipboard.writeText).mockClear();
+		const mixed = editorOf([cursorAt(COLOR_OFFSET), cursorAt(1)]);
+		await controller.copy(mixed.editor as never, "named-color");
+		expect(vscode.env.clipboard.writeText).not.toHaveBeenCalled();
 	});
 });

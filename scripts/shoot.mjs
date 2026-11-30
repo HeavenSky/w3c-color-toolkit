@@ -56,8 +56,6 @@ const APP_CSS = `/* CSS Color 3 / 4 / 5 */
 
 const h = await launch({
 	repo: REPO,
-	id: "wct",
-	port: 9337,
 	setup(ws) {
 		fs.mkdirSync(path.join(ws, "styles"), { recursive: true });
 		fs.writeFileSync(path.join(ws, "styles/tokens.css"), TOKENS_CSS);

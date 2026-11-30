@@ -174,8 +174,12 @@ function prepare(
 ): Prepared {
 	const space = TARGET_SPACE[target];
 	const sameSpace = resolved.originalSpace === space;
+	const boundedSrgb = target === "hex" || target === "rgb" || target === "named-color";
+	const originalOutOfRange =
+		boundedSrgb &&
+		resolved.originalChannels.some(value => value !== null && (value < 0 || value > 1));
 
-	if (sameSpace) {
+	if (sameSpace && !originalOutOfRange) {
 		const keepMissing = targetKeepsMissing(target, options);
 		const missingPresent = resolved.missingComponents.length > 0;
 		const coords = [0, 1, 2].map(index => {
@@ -192,10 +196,15 @@ function prepare(
 	}
 
 	const mapped = toGamut(resolved, space, options.gamutMapping);
+	const coords = boundedSrgb
+		? (mapped.coords.map(value => Math.max(0, Math.min(1, value))) as [number, number, number])
+		: mapped.coords;
 	return {
-		coords: mapped.coords,
+		coords,
 		alpha: mapped.alpha,
-		gamutMapped: mapped.mapped,
+		gamutMapped:
+			mapped.mapped ||
+			mapped.coords.some((value, index) => Math.abs(value - coords[index]) > 1e-12),
 		missingComponentsLost: resolved.missingComponents.length > 0,
 	};
 }
@@ -217,11 +226,18 @@ export function serialize(
 	options: SerializerOptions
 ): SerializedColor {
 	const prepared = prepare(resolved, target, options);
-	const alphaVisible = prepared.alpha < 1 || Number.isNaN(prepared.alpha);
-	const alphaLost = alphaVisible && !targetSupportsAlpha(target);
+	const alphaMissing = Number.isNaN(prepared.alpha);
+	const alphaVisible = prepared.alpha < 1 || alphaMissing;
+	const computeAlpha = alphaMissing && !targetKeepsMissing(target, options);
+	const alphaLost = alphaVisible && (!targetSupportsAlpha(target) || computeAlpha);
 
 	return {
-		text: serializeText(prepared, target, options, alphaVisible),
+		text: serializeText(
+			computeAlpha ? { ...prepared, alpha: 0 } : prepared,
+			target,
+			options,
+			alphaVisible
+		),
 		gamutMapped: prepared.gamutMapped,
 		alphaLost,
 		missingComponentsLost: prepared.missingComponentsLost,
@@ -243,7 +259,7 @@ function serializeText(
 		case "hex": {
 			const rgb = `#${hexPair(c0, hexCase)}${hexPair(c1, hexCase)}${hexPair(c2, hexCase)}`;
 			if (!alphaVisible) return rgb;
-			const alphaHex = hexPair(Number.isNaN(alpha) ? 1 : alpha, hexCase);
+			const alphaHex = hexPair(alpha, hexCase);
 			return options.hexAlphaOrder === "argb"
 				? `#${alphaHex}${rgb.slice(1)}`
 				: `${rgb}${alphaHex}`;
@@ -358,7 +374,18 @@ const REVERSE_NAMED: ReadonlyMap<number, string> = (() => {
 
 /** 精确匹配的命名颜色; 不存在时返回 undefined。 */
 export function exactNamedColor(coords: readonly [number, number, number]): string | undefined {
-	const key = (to8Bit(coords[0]) << 16) | (to8Bit(coords[1]) << 8) | to8Bit(coords[2]);
+	const rgb = coords.map(value => Math.round(value * 255));
+	if (
+		coords.some(
+			(value, index) =>
+				!Number.isFinite(value) ||
+				rgb[index] < 0 ||
+				rgb[index] > 255 ||
+				Math.abs(value - rgb[index] / 255) > 1e-9
+		)
+	)
+		return undefined;
+	const key = (rgb[0] << 16) | (rgb[1] << 8) | rgb[2];
 	return REVERSE_NAMED.get(key);
 }
 

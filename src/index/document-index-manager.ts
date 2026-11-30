@@ -9,7 +9,13 @@ import * as vscode from "vscode";
 
 import { lookupVariable, toVariableValue } from "../adapters/variable-resolver.js";
 import type { VariableSymbols } from "../adapters/types.js";
-import { isVariableLanguage, isCssLikeLanguage, type ScanOptions } from "../core/scanner.js";
+import {
+	isVariableLanguage,
+	isCssLikeLanguage,
+	scanTextWork,
+	supportsLineComments,
+	type ScanOptions,
+} from "../core/scanner.js";
 import { parseColorText } from "../core/parser.js";
 import type { ResolvedColor, ResolveVariable } from "../core/types.js";
 import { hiddenReason } from "../configuration/disable-gate.js";
@@ -18,7 +24,11 @@ import { configurationDigest } from "../configuration/load.js";
 import type { Logger } from "../logging/output-channel.js";
 
 import { ChangeCoalescer } from "./change-coalescer.js";
-import { DocumentColorIndex, type IndexSnapshot } from "./document-color-index.js";
+import {
+	DocumentColorIndex,
+	type IndexKeyParts,
+	type IndexSnapshot,
+} from "./document-color-index.js";
 
 export const MAX_CACHED_HIDDEN_DOCUMENTS = 20;
 
@@ -32,6 +42,7 @@ export interface VariableAccess {
 	readonly resolveVariable?: ResolveVariable;
 	/** `@color-profile` 名称 → fallback 颜色。 */
 	readonly colorProfileFallbacks?: ReadonlyMap<string, ResolvedColor>;
+	readonly resolveColorProfile?: (name: string) => ResolvedColor | undefined;
 }
 
 export function scanOptionsFor(
@@ -47,10 +58,12 @@ export function scanOptionsFor(
 		hexAlphaOrder: config.hexAlphaOrder,
 		// `@color-profile` 的 fallback 由变量索引顺带产出, 接上即可让自定义色彩空间可预览。
 		colorProfileFallbacks: variables.colorProfileFallbacks,
+		resolveColorProfile: variables.resolveColorProfile,
 		matchWords: config.matchWords,
 		cssLikeLanguage: isCssLikeLanguage(languageId),
 		scanComments: config.scanComments,
 		scanStrings: config.scanStrings,
+		lineComments: supportsLineComments(languageId),
 		maxMatches: config.maxMatchesPerDocument,
 		variableSyntax:
 			config.variablesResolve && isVariableLanguage(languageId, config.variablesLanguageIds),
@@ -65,17 +78,29 @@ export class DocumentIndexManager implements vscode.Disposable {
 	private readonly usage: string[] = [];
 	private readonly coalescer = new ChangeCoalescer();
 	private readonly emitter = new vscode.EventEmitter<IndexUpdate>();
-	private variableContextVersion = 0;
-	/** `@color-profile` fallback 的解析缓存, 按符号表版本失效。 */
-	private profileCache:
-		| { readonly version: number; readonly map: ReadonlyMap<string, ResolvedColor> }
-		| undefined;
+	private readonly dependencies = new Map<
+		string,
+		{ names: ReadonlySet<string>; profiles: boolean }
+	>();
+	private readonly pending = new Map<
+		string,
+		{
+			document: vscode.TextDocument;
+			version: number;
+			digest: string;
+			result: Promise<IndexSnapshot | undefined>;
+		}
+	>();
+	private profileCache = new WeakMap<
+		vscode.TextDocument,
+		{ version: number; digest: string; map: Map<string, ResolvedColor | undefined> }
+	>();
 
 	readonly onDidUpdate = this.emitter.event;
 
 	/**
 	 * `getSymbols` 返回工作区变量符号表; 查询是同步的, 因此扫描一次即得最终结果。
-	 * 索引尚未就绪时返回空表即可 —— 就绪后由 `bumpVariableContext()` 触发重扫。
+	 * 索引尚未就绪时返回空表即可。
 	 */
 	constructor(
 		private readonly getConfig: (document: vscode.TextDocument) => RuntimeConfiguration,
@@ -83,10 +108,19 @@ export class DocumentIndexManager implements vscode.Disposable {
 		private readonly getSymbols: () => VariableSymbols
 	) {}
 
-	/** 变量符号表变化 (例如令牌文件被修改) 时提升版本以整体失效。 */
-	bumpVariableContext(): void {
-		this.variableContextVersion += 1;
-		this.profileCache = undefined;
+	invalidateVariableContext(names: ReadonlySet<string>, profiles: boolean): boolean {
+		let affected = this.pending.size > 0;
+		this.pending.clear();
+		for (const [key, dependencies] of this.dependencies) {
+			if (
+				!(profiles && dependencies.profiles) &&
+				![...names].some(name => dependencies.names.has(name))
+			)
+				continue;
+			this.indexes.get(key)?.invalidate();
+			affected = true;
+		}
+		return affected;
 	}
 
 	private touch(key: string): void {
@@ -125,8 +159,9 @@ export class DocumentIndexManager implements vscode.Disposable {
 		return index;
 	}
 
-	/** 同步获取索引; 已是最新时不重新扫描。 */
-	ensure(document: vscode.TextDocument): IndexSnapshot | undefined {
+	/** 获取最新索引; 分批扫描期间允许处理其他编辑器事件。 */
+	async ensure(document: vscode.TextDocument): Promise<IndexSnapshot | undefined> {
+		if (document.isClosed) return undefined;
 		const config = this.getConfig(document);
 
 		const hidden = hiddenReason(document, config);
@@ -143,77 +178,138 @@ export class DocumentIndexManager implements vscode.Disposable {
 			return undefined;
 		}
 
+		const key = document.uri.toString();
 		const index = this.indexFor(document);
-		const snapshot = index.ensure(
-			document.getText(),
-			{
-				documentVersion: document.version,
-				configDigest: configurationDigest(config),
-				variableContextVersion: this.variableContextVersion,
-			},
-			scanOptionsFor(config, document.languageId, this.variableAccessFor(document))
-		);
-
-		if (snapshot.truncated) {
-			this.logger.warnOnce(
-				`truncated:${document.uri.toString()}`,
-				`document has more than ${config.maxMatchesPerDocument} colors; highlighting truncated`
-			);
-		}
-		return snapshot;
-	}
-
-	/**
-	 * 该文档的变量取值入口。
-	 *
-	 * 回调闭住 `fromUri`: 预处理器变量按作用域与位置取值, 查表需要知道"从哪个文件的哪个位置问"。
-	 */
-	private variableAccessFor(document: vscode.TextDocument): VariableAccess {
-		const fromUri = document.uri.toString();
-		return {
-			resolveVariable: (name, atOffset) =>
-				toVariableValue(lookupVariable(name, { fromUri, atOffset }, this.getSymbols())),
-			colorProfileFallbacks: this.colorProfileFallbacks(document),
+		const version = document.version;
+		const digest = configurationDigest(config);
+		const parts: IndexKeyParts = {
+			documentVersion: version,
+			configDigest: digest,
+			variableContextVersion: 0,
 		};
+		if (index.isFresh(parts)) return index.current;
+		const existing = this.pending.get(key);
+		if (
+			existing?.document === document &&
+			existing.version === version &&
+			existing.digest === digest
+		)
+			return existing.result;
+		const symbols = this.getSymbols();
+
+		const valid = () =>
+			this.pending.get(key) === request &&
+			this.indexes.get(key) === index &&
+			document.version === version &&
+			!document.isClosed;
+		const result = Promise.resolve()
+			.then(async () => {
+				if (!valid()) return undefined;
+				const names = new Set<string>();
+				let profiles = false;
+				const options = scanOptionsFor(config, document.languageId, {
+					resolveVariable: (name, atOffset) => {
+						names.add(name);
+						return toVariableValue(
+							lookupVariable(name, { fromUri: key, atOffset }, symbols)
+						);
+					},
+					resolveColorProfile: name => {
+						profiles = true;
+						return this.colorProfileFallback(document, symbols, config, digest, name);
+					},
+				});
+				const work = scanTextWork(document.getText(), options);
+				let deadline = performance.now() + SCAN_SLICE_MS;
+				for (;;) {
+					const step = work.next();
+					if (step.done) {
+						const snapshot = { ...parts, ...step.value };
+						index.accept(snapshot);
+						this.dependencies.set(key, { names, profiles });
+						if (snapshot.truncated) {
+							this.logger.warnOnce(
+								`truncated:${key}`,
+								`document scan reached its limit (${config.maxMatchesPerDocument} colors): ${key}`
+							);
+						}
+						return snapshot;
+					}
+					if (performance.now() < deadline) continue;
+					await new Promise<void>(resolve => setTimeout(resolve, 0));
+					if (!valid()) return undefined;
+					deadline = performance.now() + SCAN_SLICE_MS;
+				}
+			})
+			.finally(() => {
+				if (this.pending.get(key) === request) this.pending.delete(key);
+			});
+		const request = { document, version, digest, result };
+		this.pending.set(key, request);
+		return result;
 	}
 
 	/** `@color-profile` 的 fallback 文本解析成颜色; 按符号表版本缓存, 避免每次扫描重复解析。 */
-	private colorProfileFallbacks(
-		document: vscode.TextDocument
-	): ReadonlyMap<string, ResolvedColor> {
-		const symbols = this.getSymbols();
-		if (this.profileCache?.version === symbols.version) return this.profileCache.map;
+	private colorProfileFallback(
+		document: vscode.TextDocument,
+		symbols: VariableSymbols,
+		config: RuntimeConfiguration,
+		digest: string,
+		name: string
+	): ResolvedColor | undefined {
+		const cached = this.profileCache.get(document);
+		const map =
+			cached?.version === symbols.version && cached.digest === digest
+				? cached.map
+				: new Map<string, ResolvedColor | undefined>();
+		if (map.has(name)) return map.get(name);
 
-		const map = new Map<string, ResolvedColor>();
-		if (symbols.colorProfileFallbacks.size > 0) {
-			const parseOptions = scanOptionsFor(this.getConfig(document), document.languageId);
-			for (const [name, rawValue] of symbols.colorProfileFallbacks) {
-				const parsed = parseColorText(rawValue, parseOptions);
-				if (parsed?.resolved) map.set(name, parsed.resolved);
-			}
+		let rawValue = symbols.colorProfileFallbacks.get(name);
+		const candidates = symbols.profilesByName?.get(name);
+		if (candidates) {
+			const folder = vscode.workspace.getWorkspaceFolder(document.uri)?.uri.toString();
+			const uri = document.uri.toString();
+			const own = candidates.filter(candidate => candidate.uri === uri);
+			const eligible =
+				own.length > 0
+					? own
+					: candidates.filter(
+							candidate =>
+								folder !== undefined &&
+								folder ===
+									vscode.workspace
+										.getWorkspaceFolder(vscode.Uri.parse(candidate.uri))
+										?.uri.toString()
+						);
+			rawValue = eligible.length === 1 ? eligible[0].rawValue : undefined;
 		}
-		this.profileCache = { version: symbols.version, map };
-		return map;
+		const resolved =
+			rawValue === undefined
+				? undefined
+				: parseColorText(rawValue, scanOptionsFor(config, document.languageId))?.resolved;
+		map.set(name, resolved);
+		this.profileCache.set(document, { version: symbols.version, digest, map });
+		return resolved;
 	}
 
 	/** 合并窗口内的重复变更后刷新, 并广播更新。 */
 	scheduleRefresh(document: vscode.TextDocument): void {
 		const key = document.uri.toString();
-		this.coalescer.schedule(key, () => {
+		this.coalescer.schedule(key, async () => {
 			// 文档可能在窗口内被关闭。
 			if (document.isClosed) {
 				this.release(key);
 				return;
 			}
-			const snapshot = this.ensure(document);
+			const snapshot = await this.ensure(document);
 			if (snapshot) this.emitter.fire({ document, snapshot });
 		});
 	}
 
 	/** 立即刷新, 跳过合并窗口。 */
-	refreshNow(document: vscode.TextDocument): IndexSnapshot | undefined {
+	async refreshNow(document: vscode.TextDocument): Promise<IndexSnapshot | undefined> {
 		this.coalescer.cancel(document.uri.toString());
-		const snapshot = this.ensure(document);
+		const snapshot = await this.ensure(document);
 		if (snapshot) this.emitter.fire({ document, snapshot });
 		return snapshot;
 	}
@@ -226,6 +322,8 @@ export class DocumentIndexManager implements vscode.Disposable {
 	release(key: string): void {
 		this.coalescer.cancel(key);
 		this.indexes.delete(key);
+		this.pending.delete(key);
+		this.dependencies.delete(key);
 		const index = this.usage.indexOf(key);
 		if (index >= 0) this.usage.splice(index, 1);
 	}
@@ -236,6 +334,8 @@ export class DocumentIndexManager implements vscode.Disposable {
 
 	/** 配置变化: 全部索引失效, 但保留实例以复用。 */
 	invalidateAll(): void {
+		this.pending.clear();
+		this.profileCache = new WeakMap();
 		for (const index of this.indexes.values()) index.invalidate();
 		this.logger.resetOnce();
 	}
@@ -254,3 +354,5 @@ export class DocumentIndexManager implements vscode.Disposable {
 		this.emitter.dispose();
 	}
 }
+
+const SCAN_SLICE_MS = 12;

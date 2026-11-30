@@ -9,6 +9,14 @@ import * as vscode from "vscode";
 
 import { isDocumentHidden } from "../configuration/disable-gate.js";
 import type { RuntimeConfiguration } from "../configuration/load.js";
+import {
+	isFunctionNode,
+	isSimpleBlockNode,
+	nodeSourceIndices,
+	parseComponentValues,
+	type ComponentValue,
+} from "../core/csstools-bridge.js";
+import { parseColorText } from "../core/parser.js";
 import { formatByCommandSuffix } from "../features/convert/format-catalog.js";
 import type { ConvertController } from "../features/convert/convert-controller.js";
 import type { HighlightController } from "../features/highlight/highlight-controller.js";
@@ -31,6 +39,7 @@ export interface CommandDependencies {
 	readonly convert: ConvertController;
 	readonly logger: Logger;
 	readonly getConfig: (document?: vscode.TextDocument) => RuntimeConfiguration;
+	readonly refreshContext: () => Promise<void>;
 }
 
 function activeEditor(): vscode.TextEditor | undefined {
@@ -43,7 +52,7 @@ function activeEditor(): vscode.TextEditor | undefined {
 }
 
 export function registerCommands(deps: CommandDependencies): vscode.Disposable[] {
-	const { manager, highlight, convert, logger, getConfig } = deps;
+	const { manager, highlight, convert, logger, getConfig, refreshContext } = deps;
 	const disposables: vscode.Disposable[] = [];
 	const register = (id: string, handler: (...args: unknown[]) => unknown): void => {
 		disposables.push(vscode.commands.registerCommand(id, handler));
@@ -81,6 +90,7 @@ export function registerCommands(deps: CommandDependencies): vscode.Disposable[]
 			const editor = activeEditor();
 			if (!editor) return;
 			const config = getConfig(editor.document);
+			if (isDocumentHidden(editor.document, config)) return;
 			if (entry.experimental && !config.cssColorHdr) {
 				logger.warnOnce(
 					`hdr-disabled:${command.id}`,
@@ -97,7 +107,10 @@ export function registerCommands(deps: CommandDependencies): vscode.Disposable[]
 
 	// ── 隐藏的 6 个 manage 动作 ────────────────────────────────────
 	register(`${COMMAND_PREFIX}.showEffectiveConfiguration`, () => {
-		logger.report("effective configuration", effectiveConfigurationLines(getConfig()));
+		logger.report(
+			"effective configuration",
+			effectiveConfigurationLines(getConfig(vscode.window.activeTextEditor?.document))
+		);
 		logger.show();
 	});
 
@@ -110,15 +123,19 @@ export function registerCommands(deps: CommandDependencies): vscode.Disposable[]
 		await vscode.window.showTextDocument(document, { preview: true });
 	});
 
-	register(`${COMMAND_PREFIX}.rescanDocument`, () => {
+	register(`${COMMAND_PREFIX}.rescanDocument`, async () => {
 		const editor = activeEditor();
 		if (!editor) return;
-		manager.releaseDocument(editor.document);
-		manager.refreshNow(editor.document);
-		highlight.renderDocument(editor.document);
+		const document = editor.document;
+		await refreshContext();
+		if (document.isClosed) return;
+		manager.releaseDocument(document);
+		await manager.refreshNow(document);
+		highlight.renderDocument(document);
 	});
 
-	register(`${COMMAND_PREFIX}.clearIndexCache`, () => {
+	register(`${COMMAND_PREFIX}.clearIndexCache`, async () => {
+		await refreshContext();
 		manager.clear();
 		highlight.clearAll();
 		highlight.renderVisible();
@@ -128,26 +145,34 @@ export function registerCommands(deps: CommandDependencies): vscode.Disposable[]
 		logger.show();
 	});
 
-	register(`${COMMAND_PREFIX}.reportUnsupportedSyntax`, () => {
+	register(`${COMMAND_PREFIX}.reportUnsupportedSyntax`, async () => {
 		const editor = activeEditor();
 		if (!editor) return;
 		const document = editor.document;
 		// 隐身文档上静默无操作, 与转换命令一致; 原因已由 ensure() 记进 Output Channel。
-		if (isDocumentHidden(document, getConfig(document))) return;
-		manager.ensure(document);
+		const config = getConfig(document);
+		if (isDocumentHidden(document, config)) return;
+		const version = document.version;
+		await manager.ensure(document);
+		if (document.version !== version || document.isClosed) return;
 		const index = manager.indexOf(document);
 		const offset = document.offsetAt(editor.selection.active);
-		const match = index?.findAtOffset(offset);
-		if (!match) {
+		const indexed = index?.findAtOffset(offset);
+		const raw = editor.selection.isEmpty
+			? (indexed?.raw ?? expressionAtCursor(document, editor.selection.active))
+			: document.getText(editor.selection);
+		const match =
+			indexed?.raw === raw ? indexed : raw ? parseColorText(raw, config) : undefined;
+		if (!raw) {
 			void vscode.window.showInformationMessage(t("ui.noColorAtCursor"));
 			return;
 		}
 		logger.report("unsupported syntax", [
-			`raw: ${match.raw}`,
-			`syntax: ${match.syntax}`,
-			`specLevel: ${match.specLevel ?? "none"}`,
-			`resolution: ${match.resolution}`,
-			...match.diagnostics.map(
+			`raw: ${raw}`,
+			`syntax: ${match?.syntax ?? "unknown"}`,
+			`specLevel: ${match?.specLevel ?? "none"}`,
+			`resolution: ${match?.resolution ?? "invalid"}`,
+			...(match?.diagnostics ?? []).map(
 				diagnostic => `diagnostic: ${diagnostic.code} ${diagnostic.messageKey}`
 			),
 		]);
@@ -155,6 +180,26 @@ export function registerCommands(deps: CommandDependencies): vscode.Disposable[]
 	});
 
 	return disposables;
+}
+
+function expressionAtCursor(
+	document: vscode.TextDocument,
+	position: vscode.Position
+): string | undefined {
+	const text = document.lineAt(position.line).text;
+	const find = (nodes: readonly ComponentValue[]): string | undefined => {
+		for (const node of nodes) {
+			if (!isFunctionNode(node) && !isSimpleBlockNode(node)) continue;
+			const indices = nodeSourceIndices(node);
+			if (!indices || position.character < indices[0] || position.character > indices[1])
+				continue;
+			const inner = find(node.value);
+			if (inner) return inner;
+			if (isFunctionNode(node)) return text.slice(indices[0], indices[1] + 1);
+		}
+		return undefined;
+	};
+	return find(parseComponentValues(text));
 }
 
 /** 维护实验命令使用的 context key。 */

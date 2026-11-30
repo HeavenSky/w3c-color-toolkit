@@ -81,6 +81,15 @@ function visibleAt(definition: VariableDefinition, atOffset: number): boolean {
 	return scope === undefined || (scope.start <= atOffset && atOffset < scope.end);
 }
 
+function finalAssignment(definitions: readonly VariableDefinition[]): VariableDefinition {
+	const ordered = [...definitions].sort((a, b) => a.offset - b.offset);
+	let current = ordered[0];
+	for (const definition of ordered.slice(1)) {
+		if (!definition.defaultAssignment || current.rawValue === "null") current = definition;
+	}
+	return current;
+}
+
 /**
  * 预处理器变量: 从引用所在的最内层作用域向外找, 在第一个有可用定义的作用域取最后一个。
  *
@@ -101,15 +110,18 @@ function lookupPreprocessor(
 	);
 	if (usable.length > 0) {
 		const innermost = Math.max(...usable.map(definition => definition.scope?.start ?? -1));
-		const inScope = usable
-			.filter(definition => (definition.scope?.start ?? -1) === innermost)
-			.sort((a, b) => a.offset - b.offset);
-		return resolved(inScope[inScope.length - 1]);
+		const inScope = usable.filter(definition => (definition.scope?.start ?? -1) === innermost);
+		return resolved(finalAssignment(inScope));
 	}
 
-	const elsewhere = definitions.filter(
-		definition => definition.sourceUri !== site.fromUri && definition.scope === undefined
-	);
+	const external = new Map<string, VariableDefinition[]>();
+	for (const definition of definitions) {
+		if (definition.sourceUri === site.fromUri || definition.scope !== undefined) continue;
+		const assignments = external.get(definition.sourceUri) ?? [];
+		assignments.push(definition);
+		external.set(definition.sourceUri, assignments);
+	}
+	const elsewhere = [...external.values()].map(finalAssignment);
 	if (elsewhere.length === 1) return resolved(elsewhere[0]);
 	if (elsewhere.length > 1) return ambiguous(elsewhere);
 	// 只有本文件里位置之后的 SCSS 定义, 或只有引用不可见的块内定义。

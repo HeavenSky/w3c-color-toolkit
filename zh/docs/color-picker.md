@@ -41,4 +41,4 @@ Tailwind CSS IntelliSense、Volar 这类第三方颜色插件无法从清单文�
 ## VS Code 自身的限制
 
 - 每个编辑器最多显示 `editor.colorDecoratorsLimit` 个色块（默认 500）；超过时插件在这个数量处截断，并记入日志。
-- 插件把 `editor.defaultColorDecorators` 设为 `never`，因为 VS Code 默认提供程序认得的 hex、`rgb()`、`hsl()` 都包含在本插件的报告范围内。设置界面会标明这个默认值已被插件覆盖；想恢复的话，改回 `auto` 或 `always` 即可。
+- `editor.defaultColorDecorators` 由 VS Code 管理。关闭插件色块或排除文件后，VS Code 可以按编辑器设置显示默认色块。

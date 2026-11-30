@@ -30,32 +30,42 @@ jobs:
             version: ${{ steps.version.outputs.version }}
             vsix: ${{ steps.version.outputs.vsix }}
             vsix_name: ${{ steps.version.outputs.vsix_name }}
+            vsix_sha256: ${{ steps.digest.outputs.sha256 }}
             has_vsce_pat: ${{ steps.secrets.outputs.has_vsce_pat }}
             has_ovsx_pat: ${{ steps.secrets.outputs.has_ovsx_pat }}
         steps:
             - uses: actions/checkout@v7
 
-            # 不重复跑校验: 等待同一提交在 main 上的 CI 结束, 通过才发布. 标签所在提交没推到 main 时查不到 CI, 5 分钟后失败.
+            # 等待同一提交的 CI 通过, 所有未完成状态共用 300 秒的截止时间.
             - name: Wait for CI
               env:
                   GH_TOKEN: ${{ github.token }}
               run: |
                   started=$SECONDS
-                  while :; do
-                    state="$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?head_sha=$GITHUB_SHA&event=push&per_page=1" \
-                      --jq '.workflow_runs[0] | if . == null then "missing" else "\(.status)/\(.conclusion // "")" end')"
+                  state=unknown
+                  while (( SECONDS - started < 300 )); do
+                    remaining=$((300 - (SECONDS - started)))
+                    if response="$(timeout --signal=KILL "${remaining}s" gh api "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?head_sha=$GITHUB_SHA&event=push&per_page=1" \
+                      --jq '.workflow_runs[0] | if . == null then "missing" else "\(.status)/\(.conclusion // "")" end')"; then
+                      state="$response"
+                    elif (( SECONDS - started >= 300 )); then
+                      break
+                    else
+                      echo "::error::无法查询 CI，最后状态为 $state"
+                      exit 1
+                    fi
                     case "$state" in
                       completed/success) echo "CI 已通过"; exit 0 ;;
                       completed/*) echo "::error::CI 未通过($state), 不发布; CI 被后续推送取消时在 Actions 页重跑它, 再重跑本工作流"; exit 1 ;;
-                      missing)
-                        if [ $((SECONDS - started)) -gt 300 ]; then
-                          echo "::error::提交 $GITHUB_SHA 没有 CI 运行记录, 先把它推送到 main"
-                          exit 1
-                        fi ;;
                     esac
-                    echo "CI 状态: $state, 30 秒后重试"
-                    sleep 30
+                    remaining=$((300 - (SECONDS - started)))
+                    if (( remaining <= 0 )); then break; fi
+                    delay=$((remaining < 30 ? remaining : 30))
+                    echo "CI 状态: $state, ${delay} 秒后重试"
+                    sleep "$delay"
                   done
+                  echo "::error::等待 CI 超过 300 秒，最后状态为 $state"
+                  exit 1
 
             # node 版本取 .nvmrc, 与本地开发保持同一个来源.
             # cache: npm 拿 package-lock.json 的 hash 当缓存键, 没有 lockfile 时这一步就直接失败.
@@ -102,6 +112,14 @@ jobs:
             - name: Package extension
               run: npm run package
 
+            - name: Record validated VSIX checksum
+              id: digest
+              env:
+                  VSIX: ${{ steps.version.outputs.vsix }}
+              run: |
+                  checksum="$(sha256sum -- "$VSIX")"
+                  printf 'sha256=%s\n' "${checksum%% *}" >> "$GITHUB_OUTPUT"
+
             # 取 CHANGELOG 中与本版本对应的小节作为 Release 说明; 缺失时只告警, 不阻断发布.
             - name: Extract release notes
               env:
@@ -138,11 +156,10 @@ jobs:
             - name: Check marketplace credentials
               id: secrets
               env:
-                  VSCE_PAT: ${{ secrets.VSCE_PAT }}
-                  OVSX_PAT: ${{ secrets.OVSX_PAT }}
+                  HAS_VSCE_PAT: ${{ secrets.VSCE_PAT != '' }}
+                  HAS_OVSX_PAT: ${{ secrets.OVSX_PAT != '' }}
               run: |
-                  [ -n "$VSCE_PAT" ] && echo "has_vsce_pat=true" >> "$GITHUB_OUTPUT" || echo "has_vsce_pat=false" >> "$GITHUB_OUTPUT"
-                  [ -n "$OVSX_PAT" ] && echo "has_ovsx_pat=true" >> "$GITHUB_OUTPUT" || echo "has_ovsx_pat=false" >> "$GITHUB_OUTPUT"
+                  printf 'has_vsce_pat=%s\nhas_ovsx_pat=%s\n' "$HAS_VSCE_PAT" "$HAS_OVSX_PAT" >> "$GITHUB_OUTPUT"
 
     # 仅在仓库配置了 VSCE_PAT 后运行; 未配置时跳过, 只发 GitHub Release.
     # 用 --packagePath 发布 release job 已校验并附到 Release 的那个 vsix, 不重新构建,
@@ -184,17 +201,23 @@ jobs:
               with:
                   node-version-file: .nvmrc
 
+            - name: Install locked Open VSX CLI
+              run: npm ci --prefix .github/open-vsx --ignore-scripts
+
             - uses: actions/download-artifact@v8
               with:
                   name: ${{ needs.release.outputs.vsix_name }}
 
-            # ovsx 刻意不进 devDependencies, 因此这个 job 也不装依赖: 它只被这一步用到, 而这一步
-            # 只在配了 OVSX_PAT 时才跑. 写进 devDependencies 会让所有开发者与所有 job 都为一个
-            # 多数派生仓库根本不发布的市场付安装成本. marketplace job 不同 —— vsce 是打包环节
-            # 的既有依赖, 本来就装.
-            # 代价是 `--yes` 会在发布时现拉一个版本; 介意的仓库把它改成 `ovsx@<大版本>` 约束一下.
+            - name: Verify downloaded VSIX
+              env:
+                  VSIX_NAME: ${{ needs.release.outputs.vsix_name }}
+                  VSIX_SHA256: ${{ needs.release.outputs.vsix_sha256 }}
+              run: |
+                  printf '%s  %s\n' "$VSIX_SHA256" "$VSIX_NAME" | sha256sum --check --strict
+
             - name: Publish to Open VSX
+              timeout-minutes: 5
               env:
                   OVSX_PAT: ${{ secrets.OVSX_PAT }}
                   VSIX_NAME: ${{ needs.release.outputs.vsix_name }}
-              run: npx --yes ovsx publish "$VSIX_NAME"
+              run: .github/open-vsx/node_modules/.bin/ovsx publish "$VSIX_NAME"

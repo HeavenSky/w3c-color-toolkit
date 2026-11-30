@@ -2,9 +2,9 @@
  * `device-cmyk()` 的无 ICC fallback。
  *
  * CSS Color 5 把无可用 profile 时的求值定义为朴素转换:
- *   red   = 1 - min(1, c + k)
- *   green = 1 - min(1, m + k)
- *   blue  = 1 - min(1, y + k)
+ *   red   = (1 - c) * (1 - k)
+ *   green = (1 - m) * (1 - k)
+ *   blue  = (1 - y) * (1 - k)
  * 结果一律标记 `approximate: true`。
  *
  * 该特性在 CSS Color 5 中被标为 at-risk, 因此与 Color 4 主路径解耦。
@@ -44,14 +44,14 @@ export function parseDeviceCmyk(node: ComponentValue): DeviceCmykResult | undefi
 	const yy = Number.isNaN(y) ? 0 : y;
 	const kk = Number.isNaN(k) ? 0 : k;
 
-	const red = 1 - Math.min(1, cc + kk);
-	const green = 1 - Math.min(1, mm + kk);
-	const blue = 1 - Math.min(1, yy + kk);
+	const red = (1 - cc) * (1 - kk);
+	const green = (1 - mm) * (1 - kk);
+	const blue = (1 - yy) * (1 - kk);
 
 	const resolved = buildResolved({
 		cssSpace: "srgb",
 		channels: [red, green, blue],
-		alpha: Number.isNaN(alpha) ? 0 : alpha,
+		alpha,
 		approximate: true,
 	});
 

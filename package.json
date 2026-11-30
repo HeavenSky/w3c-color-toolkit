@@ -517,9 +517,6 @@
         }
       }
     },
-    "configurationDefaults": {
-      "editor.defaultColorDecorators": "never"
-    },
     "commands": [
       {
         "command": "w3cColorToolkit.convert",

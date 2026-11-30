@@ -17,7 +17,12 @@ import type { TextDocumentLike, VariableDefinition, VariableKind } from "./types
 const ROOT_SELECTORS: ReadonlySet<string> = new Set([":root", ":host", "html", ":where(:root)"]);
 
 /** 取值依赖运行环境的 at-rule; 内部定义无法静态断言生效。 */
-const CONDITIONAL_AT_RULES: ReadonlySet<string> = new Set(["media", "supports", "container"]);
+const CONDITIONAL_AT_RULES: ReadonlySet<string> = new Set([
+	"media",
+	"supports",
+	"container",
+	"scope",
+]);
 
 export interface ColorProfileFallback {
 	/** `@color-profile --name` 的 dashed-ident。 */
@@ -85,6 +90,7 @@ function definitionOf(
 		rawValue: declaration.value,
 		sourceUri,
 		offset: declaration.offset,
+		...(declaration.defaultAssignment ? { defaultAssignment: true } : {}),
 		scope: kind === "css-custom-property" ? undefined : declaration.scope,
 		selector,
 		ancestorChain: ancestorChain(declaration.ancestors),
@@ -93,7 +99,10 @@ function definitionOf(
 		// 顶层声明即无条件, 因此这里用同一个字段表达"无条件生效"这件事。
 		isRoot:
 			kind === "css-custom-property"
-				? selector !== undefined && isRootSelector(selector) && !conditional
+				? selector !== undefined &&
+					isRootSelector(selector) &&
+					!conditional &&
+					declaration.ancestors.filter(ancestor => ancestor.kind === "rule").length === 1
 				: declaration.ancestors.length === 0 && !conditional,
 	};
 }

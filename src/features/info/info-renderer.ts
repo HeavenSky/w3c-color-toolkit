@@ -132,7 +132,7 @@ export function renderHover(
 		}
 
 		if (!resolved) continue;
-		const value = fieldValue(field, resolved, options);
+		const value = fieldValue(field, resolved, options, config.hdrToneMapping);
 		if (value === undefined) continue;
 		lines.push(`**${fieldLabel(field)}**: \`${value}\``);
 	}

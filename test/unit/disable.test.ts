@@ -49,6 +49,16 @@ describe("gitignore 匹配器", () => {
 		expect(matches(["[!ab].css"], "a.css")).toBe(false);
 	});
 
+	it("单个无效字符类不会阻断其他模式, 转义通配符按原字面匹配", () => {
+		const compiled = compilePatterns(["[z-a]", "cover\\?.css", "star\\*.css", "[]a].css"]);
+		expect(compiled.invalid).toEqual(["[z-a]"]);
+		expect(matchesPatterns(compiled, "cover?.css")).toBe(true);
+		expect(matchesPatterns(compiled, "cover1.css")).toBe(false);
+		expect(matchesPatterns(compiled, "star*.css")).toBe(true);
+		expect(matchesPatterns(compiled, "starunrelated.css")).toBe(false);
+		expect(matchesPatterns(compiled, "].css")).toBe(true);
+	});
+
 	it("未闭合的 [ 退化为字面量", () => {
 		expect(matches(["[abc.css"], "[abc.css")).toBe(true);
 	});

@@ -200,6 +200,114 @@ describe("上限与降级", () => {
 });
 
 describe("增量更新", () => {
+	it("较早的磁盘读取不会覆盖新编辑内容或恢复已删成员", async () => {
+		const uri = "file:///w/a.css";
+		const source = memorySource({ [uri]: ":root { --a: red }" });
+		const index = new WorkspaceVariableIndex(source, OPTIONS);
+		await index.build();
+		index.startWatching();
+		let complete!: (text: string) => void;
+		source.read = async () =>
+			new Promise(resolve => {
+				complete = resolve;
+			});
+
+		source.emit({ uri, kind: "upsert" });
+		index.upsert(uri, "css", ":root { --a: lime }");
+		complete(":root { --a: red }");
+		await new Promise(resolve => setImmediate(resolve));
+		expect(index.symbols().definitions.get("--a")?.[0]?.rawValue).toBe("lime");
+
+		const discarded = index.refreshFromDisk(uri);
+		index.remove(uri);
+		complete(":root { --a: red }");
+		await discarded;
+		expect(index.symbols().definitions.has("--a")).toBe(false);
+	});
+
+	it("旧配置构建迟到时只保留新配置结果", async () => {
+		const oldUri = "file:///w/a.css";
+		const newUri = "file:///w/b.css";
+		const source = memorySource({
+			[oldUri]: ":root { --old: red }",
+			[newUri]: ":root { --new: blue }",
+		});
+		let complete!: (value: { uris: string[]; truncated: boolean }) => void;
+		source.list = async globs =>
+			globs[0] === "old"
+				? new Promise(resolve => {
+						complete = resolve;
+					})
+				: { uris: [newUri], truncated: false };
+		const index = new WorkspaceVariableIndex(source, { ...OPTIONS, lookupGlobs: ["old"] });
+		const first = index.build();
+		await index.reconfigure({ ...OPTIONS, lookupGlobs: ["new"] });
+		complete({ uris: [oldUri], truncated: false });
+		await first;
+		expect([...index.symbols().definitions.keys()]).toEqual(["--new"]);
+	});
+
+	it("同一份变量事实下普通样式编辑不通知, 导入删除后移除仅由导入发现的变量", async () => {
+		const uri = "file:///w/a.css";
+		const imported = "file:///w/theme.css";
+		const source = memorySource({
+			[uri]: "a { color: red }",
+			[imported]: ":root { --theme: blue }",
+		});
+		source.list = async () => ({ uris: [uri], truncated: false });
+		let onImport: ((event: StyleFileEvent) => void) | undefined;
+		source.watchImports = (targets, callback) => {
+			expect(targets).toContain(imported);
+			onImport = callback;
+			return () => {
+				onImport = undefined;
+			};
+		};
+		const index = new WorkspaceVariableIndex(source, OPTIONS);
+		await index.build();
+		const before = index.symbols().version;
+		index.upsert(uri, "css", "a { color: blue }");
+		expect(index.symbols().version).toBe(before);
+
+		index.upsert(uri, "css", '@import "theme"; a { color: blue }');
+		await new Promise(resolve => setImmediate(resolve));
+		expect(index.symbols().definitions.get("--theme")?.[0]?.rawValue).toBe("blue");
+		source.files.set(imported, ":root { --theme: rebeccapurple }");
+		onImport?.({ uri: imported, kind: "upsert" });
+		await new Promise(resolve => setImmediate(resolve));
+		expect(index.symbols().definitions.get("--theme")?.[0]?.rawValue).toBe("rebeccapurple");
+
+		index.upsert(uri, "css", "a { color: blue }");
+		expect(index.symbols().definitions.has("--theme")).toBe(false);
+		expect(onImport).toBeUndefined();
+	});
+
+	it("Folder 各用各的 glob 和文件上限", async () => {
+		const source = memorySource({
+			"file:///w/a/one.css": ":root { --one: red }",
+			"file:///w/b/two.scss": "$two: blue;",
+			"file:///w/b/three.scss": "$three: yellow;",
+		});
+		const calls: unknown[][] = [];
+		source.list = async (globs, max, root) => {
+			calls.push([globs, max, root]);
+			const all = [...source.files.keys()].filter(uri => uri.startsWith(root + "/"));
+			return { uris: all.slice(0, max), truncated: all.length > max };
+		};
+		const index = new WorkspaceVariableIndex(source, {
+			...OPTIONS,
+			folders: [
+				{ uri: "file:///w/a", lookupGlobs: ["**/*.css"], maxIndexedFiles: 1 },
+				{ uri: "file:///w/b", lookupGlobs: ["tokens/**/*.scss"], maxIndexedFiles: 2 },
+			],
+		});
+		await index.build();
+		expect(calls).toEqual([
+			[["**/*.css"], 1, "file:///w/a"],
+			[["tokens/**/*.scss"], 2, "file:///w/b"],
+		]);
+		expect(index.stats.files).toBe(3);
+	});
 	it("同一 uri 覆盖而不是追加, 脏文档不会与磁盘版本并存", async () => {
 		const source = memorySource({ "file:///w/a.css": ":root { --a: red }" });
 		const index = new WorkspaceVariableIndex(source, OPTIONS);

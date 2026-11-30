@@ -9,6 +9,7 @@
 import * as vscode from "vscode";
 
 import type { FileReader, StyleFileEvent, StyleFileSource } from "./types.js";
+import { DEFAULT_MAX_FILE_LENGTH } from "./workspace-variable-index.js";
 
 /**
  * 允许读取的样式扩展名。
@@ -29,6 +30,72 @@ function isInsideWorkspace(uri: vscode.Uri): boolean {
 	const base = folder.uri.toString();
 	const target = uri.toString();
 	return target === base || target.startsWith(base.endsWith("/") ? base : `${base}/`);
+}
+
+function isEligible(uri: vscode.Uri): boolean {
+	return isInsideWorkspace(uri) && hasAllowedExtension(uri.path) && !isInExcludedDir(uri);
+}
+
+async function readLocalFile(uri: vscode.Uri, maxBytes: number): Promise<Uint8Array | undefined> {
+	const fs = process.getBuiltinModule("node:fs/promises");
+	const path = process.getBuiltinModule("node:path");
+	const constants = process.getBuiltinModule("node:fs").constants;
+	const folder = vscode.workspace.getWorkspaceFolder(uri);
+	if (!folder) return undefined;
+	const root = await fs.realpath(folder.uri.fsPath);
+	const target = await fs.realpath(uri.fsPath);
+	const relative = path.relative(root, target);
+	if (
+		!relative ||
+		relative === ".." ||
+		relative.startsWith(`..${path.sep}`) ||
+		path.isAbsolute(relative) ||
+		relative.split(path.sep).some(segment => EXCLUDED_DIRS.includes(segment))
+	)
+		return undefined;
+	const file = await fs.open(
+		target,
+		constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK
+	);
+	try {
+		const stat = await file.stat();
+		if (!stat.isFile() || stat.size > maxBytes) return undefined;
+		if ((await fs.realpath(uri.fsPath)) !== target) return undefined;
+		const current = await fs.stat(target);
+		if (current.dev !== stat.dev || current.ino !== stat.ino) return undefined;
+		const bytes = new Uint8Array(stat.size + 1);
+		let total = 0;
+		while (total < bytes.length) {
+			const { bytesRead } = await file.read(bytes, total, bytes.length - total, total);
+			if (bytesRead === 0) return bytes.subarray(0, total);
+			total += bytesRead;
+		}
+		// 文件在获取大小后发生增长时, 丢弃部分读取结果。
+		return undefined;
+	} finally {
+		await file.close();
+	}
+}
+
+async function readProviderFile(
+	uri: vscode.Uri,
+	maxBytes: number
+): Promise<Uint8Array | undefined> {
+	const stat = await vscode.workspace.fs.stat(uri);
+	if (!(stat.type & vscode.FileType.File) || stat.size > maxBytes) return undefined;
+	const folder = vscode.workspace.getWorkspaceFolder(uri);
+	if (!folder || stat.type & vscode.FileType.SymbolicLink) return undefined;
+	let parent = uri.with({ path: dirname(uri.path) });
+	while (parent.path !== folder.uri.path) {
+		const info = await vscode.workspace.fs.stat(parent);
+		if (!(info.type & vscode.FileType.Directory) || info.type & vscode.FileType.SymbolicLink)
+			return undefined;
+		const next = dirname(parent.path);
+		if (next === parent.path) return undefined;
+		parent = parent.with({ path: next });
+	}
+	const bytes = await vscode.workspace.fs.readFile(uri);
+	return bytes.length <= maxBytes ? bytes : undefined;
 }
 
 /** `a/b/c.scss` + `../d` → `a/d`; 结果仍需通过工作区检查。 */
@@ -96,15 +163,14 @@ export function createWorkspaceFileReader(): FileReader {
 			for (const root of roots) {
 				const resolved = joinPath(root, specifier);
 				for (const candidate of candidatesFor(resolved)) {
-					if (!isInsideWorkspace(candidate)) continue;
-					if (!hasAllowedExtension(candidate.path)) continue;
+					if (!isEligible(candidate)) continue;
 					out.push(candidate.toString());
 				}
 			}
 			return out;
 		},
 
-		async read(uri: string): Promise<string | undefined> {
+		async read(uri: string, maxLength = DEFAULT_MAX_FILE_LENGTH): Promise<string | undefined> {
 			if (!vscode.workspace.isTrusted) return undefined;
 			let parsed: vscode.Uri;
 			try {
@@ -112,10 +178,16 @@ export function createWorkspaceFileReader(): FileReader {
 			} catch {
 				return undefined;
 			}
-			if (!isInsideWorkspace(parsed) || !hasAllowedExtension(parsed.path)) return undefined;
+			if (!isEligible(parsed)) return undefined;
 			try {
-				const bytes = await vscode.workspace.fs.readFile(parsed);
-				return new TextDecoder().decode(bytes);
+				const maxBytes = maxLength * 3 + 3;
+				const bytes =
+					parsed.scheme === "file" &&
+					typeof process !== "undefined" &&
+					typeof process.getBuiltinModule === "function"
+						? await readLocalFile(parsed, maxBytes)
+						: await readProviderFile(parsed, maxBytes);
+				return bytes && new TextDecoder().decode(bytes);
 			} catch {
 				// 文件不存在或不可读: 交给调用方按 candidate 列表继续尝试。
 				return undefined;
@@ -153,14 +225,6 @@ function isInExcludedDir(uri: vscode.Uri): boolean {
 	return relativePath.split("/").some(segment => EXCLUDED_DIRS.includes(segment));
 }
 
-/** 已打开的文档 (可能是脏的); 索引优先用编辑器内容而不是磁盘内容。 */
-function openDocumentText(uri: string): string | undefined {
-	for (const document of vscode.workspace.textDocuments) {
-		if (document.uri.toString() === uri) return document.getText();
-	}
-	return undefined;
-}
-
 /**
  * 变量索引的样式文件来源。
  *
@@ -171,7 +235,7 @@ export function createStyleFileSource(): StyleFileSource {
 	const reader = createWorkspaceFileReader();
 
 	return {
-		async list(globs, maxFiles) {
+		async list(globs, maxFiles, rootUri) {
 			const uris = new Set<string>();
 			let truncated = false;
 			for (const glob of globs) {
@@ -179,10 +243,17 @@ export function createStyleFileSource(): StyleFileSource {
 					truncated = true;
 					break;
 				}
-				const found = await vscode.workspace.findFiles(glob, INDEX_EXCLUDE, maxFiles + 1);
+				const pattern = rootUri
+					? new vscode.RelativePattern(vscode.Uri.parse(rootUri), glob)
+					: glob;
+				const found = await vscode.workspace.findFiles(
+					pattern,
+					INDEX_EXCLUDE,
+					maxFiles + 1
+				);
 				if (found.length > maxFiles) truncated = true;
 				for (const uri of found) {
-					if (!hasAllowedExtension(uri.path)) continue;
+					if (!isEligible(uri) || uris.has(uri.toString())) continue;
 					if (uris.size >= maxFiles) {
 						truncated = true;
 						break;
@@ -193,11 +264,11 @@ export function createStyleFileSource(): StyleFileSource {
 			return { uris: [...uris], truncated };
 		},
 
-		async read(uri) {
-			// 编辑中的内容优先: 用户刚敲进去的定义应当立刻可用, 不必等保存。
-			const open = openDocumentText(uri);
-			if (open !== undefined) return open;
-			return reader.read(uri);
+		read: reader.read,
+
+		isEligible(uri) {
+			const parsed = vscode.Uri.parse(uri);
+			return parsed.scheme === "untitled" || isEligible(parsed);
 		},
 
 		resolveImport(fromUri, specifier) {
@@ -206,28 +277,41 @@ export function createStyleFileSource(): StyleFileSource {
 			return reader.resolveImport(fromUri, specifier, []);
 		},
 
-		watch(globs, listener) {
-			const watchers = globs.map(glob => vscode.workspace.createFileSystemWatcher(glob));
-			const disposables: vscode.Disposable[] = [...watchers];
-			const emit = (uri: vscode.Uri, kind: StyleFileEvent["kind"]): void => {
-				// 与 list() 的 INDEX_EXCLUDE 同一排除范围: watcher 没有单独排除这些目录时,
-				// 生成目录里的产物也会进来污染变量表。
-				if (isInExcludedDir(uri)) return;
-				if (!hasAllowedExtension(uri.path)) return;
-				listener({ uri: uri.toString(), kind });
-			};
-			for (const watcher of watchers) {
-				disposables.push(
-					watcher.onDidCreate(uri => emit(uri, "upsert")),
-					watcher.onDidChange(uri => emit(uri, "upsert")),
-					watcher.onDidDelete(uri => emit(uri, "delete"))
-				);
-			}
-			return () => {
-				for (const disposable of disposables) disposable.dispose();
-			};
+		watch(globs, listener, rootUri) {
+			const root = rootUri ? vscode.Uri.parse(rootUri) : undefined;
+			return watchPatterns(
+				globs.map(glob => (root ? new vscode.RelativePattern(root, glob) : glob)),
+				listener
+			);
+		},
+
+		watchImports(uris, listener) {
+			const targets = new Set(uris);
+			return watchPatterns(["**/*"], event => {
+				if (targets.has(event.uri)) listener(event);
+			});
 		},
 	};
+}
+
+function watchPatterns(
+	patterns: readonly vscode.GlobPattern[],
+	listener: (event: StyleFileEvent) => void
+): () => void {
+	const disposables: vscode.Disposable[] = [];
+	const emit = (uri: vscode.Uri, kind: StyleFileEvent["kind"]): void => {
+		if (isEligible(uri)) listener({ uri: uri.toString(), kind });
+	};
+	for (const pattern of patterns) {
+		const watcher = vscode.workspace.createFileSystemWatcher(pattern);
+		disposables.push(
+			watcher,
+			watcher.onDidCreate(uri => emit(uri, "upsert")),
+			watcher.onDidChange(uri => emit(uri, "upsert")),
+			watcher.onDidDelete(uri => emit(uri, "delete"))
+		);
+	}
+	return () => disposables.forEach(disposable => disposable.dispose());
 }
 
 export { ALLOWED_EXTENSIONS };

@@ -3,12 +3,7 @@
  *
  * 这里只做纯计算, 不涉及 vscode API, 因此可以在单元测试中直接断言。
  */
-import {
-	serialize,
-	targetSupportsAlpha,
-	exactNamedColor,
-	type TargetFormat,
-} from "../../core/serializer.js";
+import { serialize, exactNamedColor, type TargetFormat } from "../../core/serializer.js";
 import { convertTo } from "../../core/colorjs-bridge.js";
 import type {
 	ColorMatch,
@@ -66,8 +61,13 @@ export function previewConversion(
 	options: SerializerOptions,
 	policy: ConvertPolicy
 ): ConvertPreview | { readonly rejection: ConvertRejection } {
-	const hasAlpha = resolved.alpha < 1;
-	if (hasAlpha && !targetSupportsAlpha(target) && policy.alphaLoss === "reject") {
+	const effectiveOptions: SerializerOptions = {
+		...options,
+		computeMissingComponents:
+			policy.missingComponentLoss === "compute" ? true : options.computeMissingComponents,
+	};
+	const serialized = serialize(resolved, target, effectiveOptions);
+	if (serialized.alphaLost && policy.alphaLoss === "reject") {
 		return { rejection: { kind: "alpha-loss", target } };
 	}
 
@@ -78,13 +78,6 @@ export function previewConversion(
 		}
 	}
 
-	const effectiveOptions: SerializerOptions = {
-		...options,
-		computeMissingComponents:
-			policy.missingComponentLoss === "compute" ? true : options.computeMissingComponents,
-	};
-
-	const serialized = serialize(resolved, target, effectiveOptions);
 	const needsConfirmation: ("alpha-loss" | "missing-component-loss")[] = [];
 	if (serialized.alphaLost && policy.alphaLoss === "confirm")
 		needsConfirmation.push("alpha-loss");
@@ -107,12 +100,9 @@ export function colorPresentationTexts(
 	preferredTarget: TargetFormat | undefined,
 	options: SerializerOptions
 ): string[] {
-	const hasAlpha = !Number.isNaN(resolved.alpha) && resolved.alpha < 1;
 	const targets: TargetFormat[] = [];
 	for (const target of [preferredTarget, "hex", "rgb", "hsl", "oklch"] as const) {
 		if (!target || targets.includes(target)) continue;
-		// hex 能表达 alpha (#RRGGBBAA), 其余按 targetSupportsAlpha 判断。
-		if (hasAlpha && !targetSupportsAlpha(target)) continue;
 		targets.push(target);
 	}
 
@@ -123,7 +113,8 @@ export function colorPresentationTexts(
 			const { coords } = convertTo(resolved, "srgb");
 			if (!exactNamedColor(coords)) continue;
 		}
-		const { text } = serialize(resolved, target, options);
+		const { text, alphaLost, missingComponentsLost } = serialize(resolved, target, options);
+		if (alphaLost || missingComponentsLost) continue;
 		if (text && !texts.includes(text)) texts.push(text);
 	}
 	return texts;

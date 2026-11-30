@@ -92,6 +92,7 @@ describe("方言", () => {
 			doc('@brand: #ff8800;\n@import "other";\n.x { color: @brand }', "less")
 		);
 		expect(propOf(facts.declarations, "@brand")?.value).toBe("#ff8800");
+		expect(propOf(facts.declarations, "@brand")?.valueRange).toEqual({ start: 8, end: 15 });
 		expect(propOf(facts.declarations, "@import")).toBeUndefined();
 		expect(facts.imports).toEqual(["other"]);
 	});

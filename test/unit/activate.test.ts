@@ -3,12 +3,18 @@ import { describe, expect, it, vi } from "vitest";
 
 vi.mock("vscode", () => ({
 	workspace: {
+		textDocuments: [],
 		onDidChangeTextDocument: vi.fn(() => ({ dispose() {} })),
 		onDidOpenTextDocument: vi.fn(() => ({ dispose() {} })),
 		onDidCloseTextDocument: vi.fn(() => ({ dispose() {} })),
 		onDidChangeConfiguration: vi.fn(() => ({ dispose() {} })),
+		onDidChangeWorkspaceFolders: vi.fn(() => ({ dispose() {} })),
+		onDidGrantWorkspaceTrust: vi.fn(() => ({ dispose() {} })),
 	},
-	window: { onDidChangeActiveColorTheme: () => ({ dispose() {} }) },
+	window: {
+		onDidChangeActiveColorTheme: () => ({ dispose() {} }),
+		onDidChangeActiveTextEditor: () => ({ dispose() {} }),
+	},
 	languages: {
 		registerHoverProvider: () => ({ dispose() {} }),
 		registerColorProvider: () => ({ dispose() {} }),
@@ -35,6 +41,7 @@ vi.mock("../../src/features/convert/convert-controller.js", () => ({
 vi.mock("../../src/features/info/hover-provider.js", () => ({ ColorHoverProvider: class {} }));
 vi.mock("../../src/features/picker/color-provider.js", () => ({
 	ColorSwatchProvider: class {
+		invalidateProbes() {}
 		dispose() {}
 	},
 }));
@@ -60,7 +67,7 @@ import { loadConfiguration, type RuntimeConfiguration } from "../../src/configur
 import { ADVANCED_KEY, CONFIG_SECTION } from "../../src/configuration/schema.js";
 
 describe("变量发现配置变更", () => {
-	it.each(["lookupGlobs", "maxIndexedFiles"])("%s 变化后更新索引并替换旧 watcher", async key => {
+	it("注册的 advanced 对象变更后更新索引并替换旧 watcher", async () => {
 		const initial = {
 			variablesLookupGlobs: ["**/*.css"],
 			maxIndexedFiles: 10,
@@ -93,8 +100,7 @@ describe("变量发现配置变更", () => {
 			const onChange = vi.mocked(vscode.workspace.onDidChangeConfiguration).mock.lastCall![0];
 			await onChange({
 				affectsConfiguration: section =>
-					section === CONFIG_SECTION ||
-					section === `${CONFIG_SECTION}.${ADVANCED_KEY}.variables.${key}`,
+					section === CONFIG_SECTION || section === `${CONFIG_SECTION}.${ADVANCED_KEY}`,
 			});
 			expect(source.list).toHaveBeenLastCalledWith(["tokens/**/*.scss"], 2);
 			expect(source.watch).toHaveBeenLastCalledWith(

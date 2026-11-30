@@ -3,6 +3,7 @@ import { describe, expect, it } from "vitest";
 import { convertTo } from "../../src/core/colorjs-bridge.js";
 import { toneMapForPreview } from "../../src/core/experimental-hdr.js";
 import { functionWhitelist, HDR_FUNCTIONS, COLOR6_FUNCTIONS } from "../../src/core/keywords.js";
+import { serialize } from "../../src/core/serializer.js";
 
 import { parse, resolvedOf, to8Bit } from "./helpers.js";
 
@@ -75,6 +76,26 @@ describe("CSS Color HDR 1", () => {
 		const result = parse("hdr-color(red 1, blue 4)", hdr);
 		expect(result.resolution).toBe("contextual");
 		expect(result.contextual?.reason).toBe("hdr-headroom");
+	});
+
+	it("按假设 headroom 在相邻候选间插值, 并保留设备上下文", () => {
+		const result = parse(
+			"hdr-color(color(rec2100-linear 0.5 0.5 0.5) 0, color(rec2100-linear 2 2 2) 2)",
+			{ ...hdr, hdrAssumedHeadroom: 1 }
+		);
+		expect(result.resolution).toBe("contextual");
+		expect(result.contextual?.branches).toHaveLength(2);
+		expect(result.contextual?.assumed?.resolved.xyzD50[1]).toBeCloseTo(1, 4);
+	});
+
+	it("HDR 直达颜色保留缺失 alpha, Reinhard 保留高光顺序", () => {
+		expect(resolvedOf("ictcp(0.5 0 0 / none)", hdr).alpha).toBeNaN();
+		const mappedY = (level: number) =>
+			toneMapForPreview(
+				resolvedOf(`color(rec2100-linear ${level} ${level} ${level})`, hdr),
+				"reinhard"
+			).xyzD50[1];
+		expect(mappedY(2)).toBeLessThan(mappedY(4));
 	});
 
 	it("color-hdr() 别名也被识别, 并记录采用的名字", () => {
@@ -158,11 +179,32 @@ describe("CSS Color 6", () => {
 		expect(convertTo(result.resolved!, "srgb").coords.map(to8Bit)).toEqual([0, 0, 0]);
 	});
 
-	it("达不到目标对比度时给出告警", () => {
-		const result = parse("contrast-color(white wcag2(aaa), #f0f0f0)", color6);
+	it("候选都未达标时附加黑白, 只在附加项也未达标时告警", () => {
+		const fallback = parse("contrast-color(white wcag2(aaa), #f0f0f0)", color6);
+		expect(convertTo(fallback.resolved!, "srgb").coords.map(to8Bit)).toEqual([0, 0, 0]);
+		const result = parse("contrast-color(#777 wcag2(aaa), #f0f0f0)", color6);
 		expect(
 			result.diagnostics.some(d => d.messageKey === "diagnostic.contrastTargetUnmet")
 		).toBe(true);
+	});
+
+	it("阈值形式保留第一个达标的颜色", () => {
+		const result = parse("contrast-color(white wcag2, #555, black)", color6);
+		expect(convertTo(result.resolved!, "srgb").coords.map(to8Bit)).toEqual([85, 85, 85]);
+	});
+
+	it("合成保留上下文和 XYZ D50 分量", () => {
+		expect(parse("color-layers(currentColor, blue)", color6).resolution).toBe("contextual");
+		const composed = resolvedOf("color-layers(red, blue)", color6);
+		expect(composed.originalChannels).toEqual(composed.xyzD50);
+		const output = serialize(composed, "color-xyz-d50", {
+			precision: 5,
+			syntax: "modern",
+			hexCase: "lower",
+			gamutMapping: "css",
+			computeMissingComponents: false,
+		});
+		expect(output.text).not.toContain("none");
 	});
 
 	it("tbd-fg / tbd-bg 只识别不求值", () => {

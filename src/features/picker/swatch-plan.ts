@@ -171,9 +171,9 @@ export function shouldCacheProbe(coveredSize: number, otherProvidersReady: boole
 }
 
 /** 读缓存; 文档版本不匹配视为未命中, 因此版本一变自动失效。 */
-export function readProbeCache(
-	cache: ReadonlyMap<string, ProbeEntry>,
-	uri: string,
+export function readProbeCache<Key>(
+	cache: ReadonlyMap<Key, ProbeEntry>,
+	uri: Key,
 	version: number
 ): ReadonlySet<string> | undefined {
 	const entry = cache.get(uri);
@@ -183,11 +183,11 @@ export function readProbeCache(
 /**
  * 写缓存, 每个 uri 只保留一条 (新版本直接覆盖旧版本)。
  *
- * 超出上限时按插入顺序淘汰最旧的条目: 提供器没有文档关闭事件可挂, 只能靠上限兜住增长。
+ * 超出上限时按插入顺序淘汰最旧的条目。
  */
-export function writeProbeCache(
-	cache: Map<string, ProbeEntry>,
-	uri: string,
+export function writeProbeCache<Key>(
+	cache: Map<Key, ProbeEntry>,
+	uri: Key,
 	entry: ProbeEntry,
 	limit: number = PROBE_CACHE_LIMIT
 ): void {

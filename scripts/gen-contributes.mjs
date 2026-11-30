@@ -4,7 +4,6 @@
  * 来源:
  * - `src/configuration/schema.ts`: 7 个暴露层键 + 34 项内置层默认值;
  * - `src/commands/ids.ts` 与 `src/features/convert/format-catalog.ts`: 5 个可见命令 + 30 个隐藏命令;
- * - `configurationDefaults`: 把 `editor.defaultColorDecorators` 默认值改为 `never` (见 buildContributes)。
  *
  * 用法:
  *   node scripts/gen-contributes.mjs          写入
@@ -251,11 +250,6 @@ function buildContributes(sources) {
 
 	return {
 		configuration: { title: "%extension.displayName%", properties },
-		// 关掉 VS Code 内置的默认颜色提供器: 它认的 hex 与 rgb/hsl 系写法是本扩展
-		// DocumentColorProvider 的真子集, 而 VS Code 会把多个提供器的色块叠加渲染
-		// (不按 range 去重)。把它的默认值设为 never, "一个颜色一个色块 + 一个取色器"
-		// 才是确定行为; 用户仍可在设置里改回 auto / always。
-		configurationDefaults: { "editor.defaultColorDecorators": "never" },
 		commands,
 		submenus: [{ id: "w3cColorToolkit.editorContext", label: "%extension.displayName%" }],
 		menus: {

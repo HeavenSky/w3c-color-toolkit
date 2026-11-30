@@ -10,6 +10,7 @@ import { describe, expect, it } from "vitest";
 import { scanText, type ScanOptions } from "../../src/core/scanner.js";
 import type { ColorMatch } from "../../src/core/types.js";
 import { buildResolved } from "../../src/core/colorjs-bridge.js";
+import { contrastAgainstExtremes } from "../../src/core/contrast.js";
 import {
 	colorPresentationTexts,
 	isUnchangedPick,
@@ -31,6 +32,13 @@ import { planSwatches, rangeKey } from "../../src/features/picker/swatch-plan.js
 import { RUNTIME_STRINGS } from "../../src/l10n/runtime-strings.js";
 
 import { parse, resolvedOf } from "./helpers.js";
+
+it("半透明色按指定底色合成后计算对比度", () => {
+	const result = contrastAgainstExtremes(resolvedOf("rgb(255 255 255 / 0.25)"));
+	expect(result.onWhite).toBeCloseTo(1, 10);
+	expect(result.onBlack).toBeGreaterThan(1);
+	expect(result.onBlack).toBeLessThan(3);
+});
 
 /** 覆盖全部规范层级与全部解析分支的样本。 */
 const SAMPLE = `
@@ -234,8 +242,8 @@ describe("原生色块与取色器", () => {
 		expect(preview.alpha).toBe(1);
 	});
 
-	it("none alpha 按 1 处理, 不把 NaN 传给渲染层", () => {
-		expect(previewSrgb(resolvedOf("rgb(255 0 0 / none)"), "css", "reinhard").alpha).toBe(1);
+	it("none alpha 按 CSS 的计算值 0 渲染", () => {
+		expect(previewSrgb(resolvedOf("rgb(255 0 0 / none)"), "css", "reinhard").alpha).toBe(0);
 	});
 
 	it("广色域颜色映射进 sRGB 后仍在 0-1 内", () => {

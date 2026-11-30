@@ -8,6 +8,10 @@ import {
 	targetSupportsAlpha,
 } from "../../src/core/serializer.js";
 import { convertTo } from "../../src/core/colorjs-bridge.js";
+import {
+	colorPresentationTexts,
+	previewConversion,
+} from "../../src/features/convert/presentations.js";
 import type { SerializerOptions } from "../../src/core/types.js";
 
 import { resolvedOf, to8Bit } from "./helpers.js";
@@ -19,6 +23,50 @@ const BASE: SerializerOptions = {
 	gamutMapping: "css",
 	computeMissingComponents: false,
 };
+
+it("缺失 alpha 只保留在可表达 none 的语法, 其他目标按策略处理", () => {
+	const color = resolvedOf("rgb(255 0 0 / none)");
+	const legacy = { ...BASE, syntax: "legacy" } as const;
+	expect(serialize(color, "rgb", legacy)).toMatchObject({
+		text: "rgba(255, 0, 0, 0)",
+		alphaLost: true,
+	});
+	expect(serialize(color, "hsl", legacy).text).not.toContain("none");
+	expect(serialize(color, "hex", BASE)).toMatchObject({ text: "#ff000000", alphaLost: true });
+	expect(serialize(color, "rgb", BASE)).toMatchObject({
+		text: "rgb(255 0 0 / none)",
+		alphaLost: false,
+	});
+	expect(
+		previewConversion(color, "named-color", BASE, {
+			alphaLoss: "reject",
+			missingComponentLoss: "confirm",
+			namedColorFallback: "reject",
+			allowAssumedContextual: false,
+		})
+	).toMatchObject({ rejection: { kind: "alpha-loss" } });
+	expect(colorPresentationTexts(color, "hex", legacy)).toEqual([
+		"oklch(0.62796 0.25768 29.234 / none)",
+	]);
+});
+
+it("有界 sRGB 格式标记实际裁剪, 扩展范围的 color(srgb) 保留原值", () => {
+	const color = resolvedOf("color(srgb 2 0.2 0.3)");
+	const options = { ...BASE, gamutMapping: "none" } as const;
+	expect(serialize(color, "rgb", options)).toMatchObject({
+		text: "rgb(255 51 76.5)",
+		gamutMapped: true,
+	});
+	expect(serialize(color, "hex", options)).toMatchObject({ gamutMapped: true });
+	expect(serialize(color, "color-srgb", options)).toMatchObject({
+		text: "color(srgb 2 0.2 0.3)",
+		gamutMapped: false,
+	});
+	expect(exactNamedColor(convertTo(resolvedOf("rgb(254.7 0 0)"), "srgb").coords)).toBeUndefined();
+	expect(
+		exactNamedColor(convertTo(resolvedOf("color(display-p3 1 0 0)"), "srgb").coords)
+	).toBeUndefined();
+});
 
 describe("数值格式化", () => {
 	it("去掉多余尾随零", () => {

@@ -150,11 +150,14 @@ export const ZH_CN_RUNTIME = {
 
 	"convert.rejectedContextual": "无法转换上下文相关的颜色: {0}",
 	"convert.rejectedInvalid": "选区不是一个完整有效的颜色表达式。",
-	"convert.rejectedAlphaLoss": "{0} 无法表达 alpha。可修改 convert.alphaLoss 允许丢弃。",
-	"convert.confirmAlphaLoss": "alpha 将被丢弃, 是否继续?",
+	"convert.rejectedAlphaLoss": "{0} 无法保留此 alpha 值。修改 convert.alphaLoss 可允许继续。",
+	"convert.confirmAlphaLoss": "透明度信息将丢失。是否继续？",
 	"convert.confirmMissingComponents": "missing component 将按计算值输出, 是否继续?",
 	"convert.rejectedNamedColor": "没有与该颜色精确匹配的颜色名。",
 	"convert.failedSelections": "未写入任何内容。失败的选区: {0}",
+	"convert.documentChanged": "文档已更改。请重新选择颜色后重试。",
+	"convert.overlappingSelections": "选中的颜色范围重叠。请选择互不重叠的颜色后重试。",
+	"convert.editFailed": "编辑器未能应用颜色转换。请重试。",
 	"convert.yes": "转换",
 	"convert.cancel": "取消",
 

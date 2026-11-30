@@ -1,20 +1,4 @@
-/**
- * 工作区级变量符号索引。
- *
- * 存在的意义是让"变量解析"变成**同步查表**: 建索引是异步的 (要读文件), 但建好之后
- * 颜色层每次扫描只做内存查询。改造前的实现把跨文件读取放在扫描之后的异步补丁里,
- * 结果那条补丁路径不可达 (见方案「当前事实」), 跨文件解析从未真正生效。
- *
- * 发现范围以 glob 为主, `@import` / `@use` / `@forward` 作补充 (方案 D6):
- * 现实项目里样式文件常常只经 JS/TS 的 `import` 合并, 没有任何 CSS 层面的 `@import`,
- * 只跟导入图会永远看不到它们。
- *
- * 每个 uri 在索引里只有一条记录, 因此"同一个文件既在磁盘扫描里又是打开的脏文档"
- * 不会产生两份定义 —— 否则每个变量都会因为"多个定义"而变成歧义。
- *
- * 本文件不引用 vscode: glob 发现与文件监听经注入的 `StyleFileSource` 完成,
- * 单测注入内存替身。日志也不在这里打 —— 只暴露 `stats`, 由 `activate.ts` 上报一次。
- */
+/** 工作区颜色变量索引。磁盘发现、导入补充和打开文档分别维护其成员资格。 */
 import { collectStylesheet, type CollectedStylesheet } from "./variable-definitions.js";
 import { emptySymbols } from "./variable-resolver.js";
 import type {
@@ -48,6 +32,7 @@ export interface VariableIndexOptions {
 	readonly lookupGlobs: readonly string[];
 	readonly maxIndexedFiles: number;
 	readonly maxFileLength?: number;
+	readonly folders?: readonly VariableIndexFolder[];
 }
 
 export interface VariableIndexStats {
@@ -72,26 +57,44 @@ export function languageIdForUri(uri: string): string | undefined {
 	return undefined;
 }
 
+export interface VariableIndexFolder {
+	readonly uri: string;
+	readonly lookupGlobs: readonly string[];
+	readonly maxIndexedFiles: number;
+}
+
+export interface VariableIndexChange {
+	readonly names: ReadonlySet<string>;
+	readonly profiles: boolean;
+}
+
 export class WorkspaceVariableIndex {
-	/** 每个 uri 一条记录, 保证同一文件不贡献两份定义。 */
 	private readonly files = new Map<string, CollectedStylesheet>();
-	private readonly listeners = new Set<() => void>();
+	private readonly open = new Set<string>();
+	private readonly discovered = new Set<string>();
+	private readonly imports = new Set<string>();
+	private readonly reads = new Map<string, object>();
+	private readonly deletedDuringBuild = new Set<string>();
+	private readonly listeners = new Set<(change: VariableIndexChange) => void>();
 	private symbolsCache: VariableSymbols | undefined;
 	private version = 0;
+	private generation = 0;
+	private importRevision = 0;
+	private building = false;
+	private disposed = false;
 	private truncated = false;
 	private readonly failed = new Set<string>();
 	private readonly skipped = new Set<string>();
 	private unwatch: (() => void) | undefined;
+	private unwatchImports: (() => void) | undefined;
 
 	constructor(
 		private readonly source: StyleFileSource,
 		private options: VariableIndexOptions
 	) {}
 
-	/** 同步查询入口; 索引尚未就绪时返回空表。 */
 	symbols(): VariableSymbols {
-		if (!this.symbolsCache) this.symbolsCache = this.buildSymbols();
-		return this.symbolsCache;
+		return (this.symbolsCache ??= this.buildSymbols());
 	}
 
 	get stats(): VariableIndexStats {
@@ -106,90 +109,142 @@ export class WorkspaceVariableIndex {
 		};
 	}
 
-	/** 索引内容变化时通知 (供调用方 bump 版本并重扫可见文档)。 */
-	onDidChange(listener: () => void): () => void {
+	onDidChange(listener: (change: VariableIndexChange) => void): () => void {
 		this.listeners.add(listener);
 		return () => this.listeners.delete(listener);
 	}
 
-	/** 全量建索引: glob 发现 → 逐文件收集 → 按导入补充。 */
-	async build(): Promise<void> {
-		this.files.clear();
-		this.failed.clear();
-		this.skipped.clear();
-		this.truncated = false;
-
-		const listed = await this.source.list(
-			this.options.lookupGlobs,
-			this.options.maxIndexedFiles
-		);
-		this.truncated = listed.truncated;
-		for (const uri of listed.uris) await this.indexFile(uri);
-		await this.followImports();
-
-		this.invalidateSymbols();
+	private get scopes() {
+		return this.options.folders?.length ? this.options.folders : [this.options];
 	}
 
-	/** 开始监听范围内的文件变化; 返回取消函数。 */
+	private folderOf(uri: string): VariableIndexFolder | undefined {
+		return this.options.folders?.reduce<VariableIndexFolder | undefined>(
+			(best, folder) =>
+				uri.startsWith(folder.uri.replace(/\/$/, "") + "/") &&
+				(!best || folder.uri.length > best.uri.length)
+					? folder
+					: best,
+			undefined
+		);
+	}
+
+	private hasCapacity(uri: string): boolean {
+		if (this.files.has(uri)) return true;
+		const folder = this.folderOf(uri);
+		const limit = folder?.maxIndexedFiles ?? this.options.maxIndexedFiles;
+		const count = this.options.folders?.length
+			? [...this.files.keys()].filter(candidate => this.folderOf(candidate) === folder).length
+			: this.files.size;
+		if (count < limit) return true;
+		this.truncated = true;
+		return false;
+	}
+
+	async build(): Promise<void> {
+		const generation = ++this.generation;
+		this.importRevision += 1;
+		this.building = true;
+		this.deletedDuringBuild.clear();
+		this.reads.clear();
+		this.discovered.clear();
+		this.updateImportWatch(new Set());
+		this.truncated = false;
+		const openCounts = new Map<VariableIndexFolder | undefined, number>();
+		for (const uri of this.files.keys()) {
+			if (!this.open.has(uri)) this.setFile(uri, undefined);
+		}
+		for (const uri of this.open) {
+			const folder = this.folderOf(uri);
+			const count = openCounts.get(folder) ?? 0;
+			const limit = folder?.maxIndexedFiles ?? this.options.maxIndexedFiles;
+			if (!this.eligible(uri) || count >= limit) {
+				this.truncated ||= count >= limit;
+				this.open.delete(uri);
+				this.setFile(uri, undefined);
+			} else {
+				openCounts.set(folder, count + 1);
+			}
+		}
+		this.failed.clear();
+		this.skipped.clear();
+
+		try {
+			for (const scope of this.scopes) {
+				const listed =
+					"uri" in scope
+						? await this.source.list(
+								scope.lookupGlobs,
+								scope.maxIndexedFiles,
+								scope.uri
+							)
+						: await this.source.list(scope.lookupGlobs, scope.maxIndexedFiles);
+				if (!this.isCurrent(generation)) return;
+				this.truncated ||= listed.truncated;
+				for (const uri of listed.uris) {
+					if (!this.isCurrent(generation)) return;
+					if (
+						this.deletedDuringBuild.has(uri) ||
+						!this.eligible(uri) ||
+						("uri" in scope && this.folderOf(uri) !== scope)
+					)
+						continue;
+					this.discovered.add(uri);
+					await this.indexFile(uri, () => this.isCurrent(generation));
+				}
+			}
+		} finally {
+			if (this.isCurrent(generation)) {
+				this.building = false;
+				this.deletedDuringBuild.clear();
+			}
+		}
+		if (this.isCurrent(generation)) await this.followImports();
+	}
+
 	startWatching(): () => void {
 		this.unwatch?.();
-		const unwatch = this.source.watch(this.options.lookupGlobs, event => {
-			void this.applyEvent(event);
+		const stops = this.scopes.map(scope => {
+			const listener = (event: StyleFileEvent) => {
+				void this.applyEvent(event, true);
+			};
+			return "uri" in scope
+				? this.source.watch(scope.lookupGlobs, listener, scope.uri)
+				: this.source.watch(scope.lookupGlobs, listener);
 		});
+		const unwatch = () => stops.forEach(stop => stop());
 		this.unwatch = unwatch;
 		return () => {
+			if (this.unwatch !== unwatch) return;
+			this.unwatch = undefined;
 			unwatch();
-			if (this.unwatch === unwatch) this.unwatch = undefined;
 		};
 	}
 
-	/**
-	 * 用给定文本更新某个文件 (供打开的脏文档使用)。
-	 *
-	 * 同一 uri 覆盖而不是追加, 因此编辑中的文件不会与它的磁盘版本同时出现在索引里。
-	 * 新增 uri 同样受 `maxIndexedFiles` 容量约束: 否则持续编辑新文件可静默突破上限。
-	 */
 	upsert(uri: string, languageId: string, text: string): void {
-		if (text.length > this.maxFileLength) {
-			this.skipped.add(uri);
-			if (this.files.delete(uri)) this.invalidateSymbols();
-			return;
-		}
-		if (!this.files.has(uri) && this.files.size >= this.options.maxIndexedFiles) {
-			this.truncated = true;
-			return;
-		}
-		this.skipped.delete(uri);
-		const collected = collectStylesheet({ uri, languageId, getText: () => text });
-		if (collected.failed) this.failed.add(uri);
-		else this.failed.delete(uri);
-		this.files.set(uri, collected);
-		this.invalidateSymbols();
-	}
-
-	/**
-	 * 文档关闭后按磁盘内容恢复该 uri 的索引。
-	 *
-	 * 打开期间编辑器内容覆盖了磁盘内容; 关闭后要么恢复磁盘版本 (磁盘上存在且可读),
-	 * 要么移除 (untitled 等磁盘上不存在的文档)。内容没变化时也照常重建一次:
-	 * 一次读取的代价换掉"编辑器残留定义继续生效"的错误状态。
-	 */
-	async refreshFromDisk(uri: string): Promise<void> {
-		if (!languageIdForUri(uri)) {
-			// untitled 等没有可索引扩展名的文档: 磁盘上不存在, 关闭即移除其临时定义。
+		if (!this.eligible(uri)) {
 			this.remove(uri);
 			return;
 		}
-		await this.indexFile(uri);
-		await this.followImports();
-		this.invalidateSymbols();
+		if (!this.hasCapacity(uri)) return;
+		this.open.add(uri);
+		this.reads.delete(uri);
+		const importsChanged = this.collect(uri, languageId, text);
+		if (importsChanged && !this.building) void this.followImports();
 	}
 
-	/**
-	 * 应用新的发现参数并整体重建: 配置变化后旧 glob 与上限不再适用。
-	 *
-	 * 重建包含重新绑定监听 (`startWatching` 会先解除旧的), 使 watcher 也按新范围工作。
-	 */
+	async refreshFromDisk(uri: string): Promise<void> {
+		this.open.delete(uri);
+		if (!this.discovered.has(uri) && !this.imports.has(uri)) {
+			this.reads.delete(uri);
+			if (this.setFile(uri, undefined) && !this.building) await this.followImports();
+			return;
+		}
+		const generation = this.generation;
+		await this.indexFile(uri, () => this.isCurrent(generation));
+		if (this.isCurrent(generation) && !this.building) await this.followImports();
+	}
+
 	async reconfigure(options: VariableIndexOptions): Promise<void> {
 		this.options = options;
 		this.startWatching();
@@ -197,111 +252,186 @@ export class WorkspaceVariableIndex {
 	}
 
 	remove(uri: string): void {
-		this.failed.delete(uri);
-		this.skipped.delete(uri);
-		if (this.files.delete(uri)) this.invalidateSymbols();
+		if (this.building) this.deletedDuringBuild.add(uri);
+		this.open.delete(uri);
+		this.discovered.delete(uri);
+		this.reads.delete(uri);
+		if (this.setFile(uri, undefined) && !this.building) void this.followImports();
 	}
 
 	dispose(): void {
+		this.disposed = true;
 		this.unwatch?.();
-		this.unwatch = undefined;
+		this.unwatchImports?.();
 		this.listeners.clear();
 		this.files.clear();
-		this.invalidateSymbols();
+		this.open.clear();
+		this.discovered.clear();
+		this.imports.clear();
+		this.reads.clear();
+		this.symbolsCache = undefined;
 	}
 
-	private get maxFileLength(): number {
-		return this.options.maxFileLength ?? DEFAULT_MAX_FILE_LENGTH;
+	private eligible(uri: string): boolean {
+		return !this.disposed && (this.source.isEligible?.(uri) ?? true);
 	}
 
-	private async applyEvent(event: StyleFileEvent): Promise<void> {
-		if (event.kind === "delete") {
-			this.remove(event.uri);
-			return;
+	private isCurrent(generation: number): boolean {
+		return !this.disposed && this.generation === generation;
+	}
+
+	private async applyEvent(event: StyleFileEvent, fromGlob: boolean): Promise<void> {
+		const { uri, kind } = event;
+		if (!this.eligible(uri)) return;
+		if (fromGlob && kind === "upsert") {
+			this.deletedDuringBuild.delete(uri);
+			if (this.hasCapacity(uri)) this.discovered.add(uri);
 		}
-		await this.indexFile(event.uri);
-		await this.followImports();
-		this.invalidateSymbols();
+		if (kind === "delete") {
+			if (this.building) this.deletedDuringBuild.add(uri);
+			this.discovered.delete(uri);
+			this.reads.delete(uri);
+			if (!this.open.has(uri)) this.setFile(uri, undefined);
+		} else {
+			const generation = this.generation;
+			await this.indexFile(uri, () => this.isCurrent(generation));
+			if (!this.isCurrent(generation)) return;
+		}
+		if (!this.building) await this.followImports();
 	}
 
-	/** 读取并索引单个文件; 已达上限或不是可索引类型时跳过。 */
-	private async indexFile(uri: string): Promise<void> {
+	private async indexFile(uri: string, isCurrent: () => boolean): Promise<void> {
 		const languageId = languageIdForUri(uri);
-		if (!languageId) return;
-		if (!this.files.has(uri) && this.files.size >= this.options.maxIndexedFiles) {
-			this.truncated = true;
+		if (!languageId || !this.eligible(uri) || this.open.has(uri) || !this.hasCapacity(uri))
 			return;
+		const read = {};
+		this.reads.set(uri, read);
+		let text: string | undefined;
+		let latest: boolean;
+		try {
+			text = await this.source.read(
+				uri,
+				this.options.maxFileLength ?? DEFAULT_MAX_FILE_LENGTH
+			);
+		} finally {
+			latest = this.reads.get(uri) === read;
+			if (latest) this.reads.delete(uri);
 		}
-		const text = await this.source.read(uri);
-		if (text === undefined) {
-			this.remove(uri);
-			return;
-		}
-		if (text.length > this.maxFileLength) {
-			this.skipped.add(uri);
-			this.files.delete(uri);
-			return;
-		}
-		this.skipped.delete(uri);
-		const collected = collectStylesheet({ uri, languageId, getText: () => text });
-		if (collected.failed) this.failed.add(uri);
-		else this.failed.delete(uri);
-		this.files.set(uri, collected);
+		if (!latest || !isCurrent() || this.open.has(uri) || !this.eligible(uri)) return;
+		if (text === undefined) this.setFile(uri, undefined);
+		else if (this.hasCapacity(uri)) this.collect(uri, languageId, text);
 	}
 
-	/**
-	 * 把 `@import` 指向但未被 glob 命中的文件拉进索引。
-	 *
-	 * 逐轮展开而不是递归: 每轮只处理"上一轮新加入的文件"的导入, 轮数有上限,
-	 * 因此循环导入自然终止 (已在索引里的 uri 不会再次进入待处理集合)。
-	 */
-	private async followImports(): Promise<void> {
-		let pending = [...this.files.keys()];
+	private collect(uri: string, languageId: string, text: string): boolean {
+		if (text.length > (this.options.maxFileLength ?? DEFAULT_MAX_FILE_LENGTH)) {
+			const importsChanged = this.setFile(uri, undefined);
+			this.skipped.add(uri);
+			return importsChanged;
+		}
+		return this.setFile(uri, collectStylesheet({ uri, languageId, getText: () => text }));
+	}
+
+	private setFile(uri: string, next: CollectedStylesheet | undefined): boolean {
+		const previous = this.files.get(uri);
+		if (next) this.files.set(uri, next);
+		else this.files.delete(uri);
+		this.skipped.delete(uri);
+		if (next?.failed) this.failed.add(uri);
+		else this.failed.delete(uri);
+		const previousDefinitions = previous?.definitions ?? [];
+		const nextDefinitions = next?.definitions ?? [];
+		const profiles =
+			JSON.stringify(previous?.colorProfileFallbacks ?? []) !==
+			JSON.stringify(next?.colorProfileFallbacks ?? []);
+		const names = new Set<string>();
+		if (JSON.stringify(previousDefinitions) !== JSON.stringify(nextDefinitions)) {
+			for (const definition of [...previousDefinitions, ...nextDefinitions])
+				names.add(definition.name);
+		}
+		if (names.size > 0 || profiles) {
+			this.symbolsCache = undefined;
+			this.version += 1;
+			for (const listener of this.listeners) listener({ names, profiles });
+		}
+		return JSON.stringify(previous?.imports ?? []) !== JSON.stringify(next?.imports ?? []);
+	}
+
+	private async followImports(recheckCapacity = true): Promise<void> {
+		const revision = ++this.importRevision;
+		const generation = this.generation;
+		const isCurrent = () => this.isCurrent(generation) && this.importRevision === revision;
+		const roots = new Set([...this.discovered, ...this.open]);
+		const targets = new Set<string>();
+		let atCapacity = false;
+		let pending = [...roots];
 		for (let round = 0; round < MAX_IMPORT_ROUNDS && pending.length > 0; round += 1) {
 			const next: string[] = [];
 			for (const fromUri of pending) {
-				const collected = this.files.get(fromUri);
-				if (!collected) continue;
-				for (const specifier of collected.imports) {
+				for (const specifier of this.files.get(fromUri)?.imports ?? []) {
 					for (const candidate of this.source.resolveImport(fromUri, specifier)) {
-						if (this.files.has(candidate)) continue;
-						if (this.files.size >= this.options.maxIndexedFiles) {
-							this.truncated = true;
-							return;
+						if (
+							roots.has(candidate) ||
+							targets.has(candidate) ||
+							!this.eligible(candidate)
+						)
+							continue;
+						targets.add(candidate);
+						if (!this.files.has(candidate)) {
+							if (this.hasCapacity(candidate))
+								await this.indexFile(candidate, isCurrent);
+							else atCapacity = true;
 						}
-						await this.indexFile(candidate);
+						if (!isCurrent()) return;
 						if (this.files.has(candidate)) next.push(candidate);
 					}
 				}
 			}
 			pending = next;
 		}
+		if (!isCurrent()) return;
+		let pruned = false;
+		for (const uri of this.files.keys()) {
+			if (roots.has(uri) || targets.has(uri)) continue;
+			this.setFile(uri, undefined);
+			pruned = true;
+		}
+		this.updateImportWatch(targets);
+		if (pruned && atCapacity && recheckCapacity) await this.followImports(false);
 	}
 
-	private invalidateSymbols(): void {
-		this.symbolsCache = undefined;
-		this.version += 1;
-		for (const listener of this.listeners) listener();
+	private updateImportWatch(targets: ReadonlySet<string>): void {
+		if (targets.size === this.imports.size && [...targets].every(uri => this.imports.has(uri)))
+			return;
+		this.unwatchImports?.();
+		this.imports.clear();
+		for (const uri of targets) this.imports.add(uri);
+		this.unwatchImports =
+			targets.size > 0
+				? this.source.watchImports?.([...targets], event => {
+						void this.applyEvent(event, false);
+					})
+				: undefined;
 	}
 
 	private buildSymbols(): VariableSymbols {
 		if (this.files.size === 0) return emptySymbols(this.version);
-
 		const definitions = new Map<string, VariableDefinition[]>();
 		const colorProfileFallbacks = new Map<string, string>();
-		// 按 uri 排序, 使候选顺序在多次建索引之间稳定 (Hover 列出的候选顺序不该抖动)。
-		for (const uri of [...this.files.keys()].sort()) {
-			const collected = this.files.get(uri);
-			if (!collected) continue;
+		const profilesByName = new Map<string, { uri: string; rawValue: string }[]>();
+		for (const [uri, collected] of [...this.files].sort(([a], [b]) => a.localeCompare(b))) {
 			for (const definition of collected.definitions) {
 				const list = definitions.get(definition.name) ?? [];
 				list.push(definition);
 				definitions.set(definition.name, list);
 			}
-			for (const fallback of collected.colorProfileFallbacks) {
-				colorProfileFallbacks.set(fallback.name, fallback.rawValue);
+			for (const { name, rawValue } of collected.colorProfileFallbacks) {
+				const sources = profilesByName.get(name) ?? [];
+				sources.push({ uri, rawValue });
+				profilesByName.set(name, sources);
+				if (sources.length === 1) colorProfileFallbacks.set(name, rawValue);
+				else colorProfileFallbacks.delete(name);
 			}
 		}
-		return { definitions, colorProfileFallbacks, version: this.version };
+		return { definitions, colorProfileFallbacks, profilesByName, version: this.version };
 	}
 }

@@ -22,6 +22,7 @@ export interface VariableDefinition {
 	readonly sourceUri: string;
 	/** 定义在文档中的 offset, 用于"位置之前的定义"判断。 */
 	readonly offset: number;
+	readonly defaultAssignment?: boolean;
 	/** 预处理器变量直接所在块的 offset 区间 `[start, end)`, 只在块内可见; 顶层定义没有。 */
 	readonly scope?: { readonly start: number; readonly end: number };
 	/** CSS 自定义属性所在选择器; `:root`/`:host` 之外的定义视为局部。 */
@@ -66,6 +67,10 @@ export interface VariableSymbols {
 	readonly definitions: ReadonlyMap<string, readonly VariableDefinition[]>;
 	/** `@color-profile` 名称 → `fallback` 描述符的原始文本 (颜色解析由调用方完成)。 */
 	readonly colorProfileFallbacks: ReadonlyMap<string, string>;
+	readonly profilesByName?: ReadonlyMap<
+		string,
+		readonly { readonly uri: string; readonly rawValue: string }[]
+	>;
 	/** 递增版本, 供索引失效判断。 */
 	readonly version: number;
 }
@@ -94,19 +99,26 @@ export interface StyleFileSource {
 	/** 按 glob 列出工作区内的样式文件; 命中数超过 `maxFiles` 时截断并置 `truncated`。 */
 	list(
 		globs: readonly string[],
-		maxFiles: number
+		maxFiles: number,
+		rootUri?: string
 	): Promise<{ readonly uris: readonly string[]; readonly truncated: boolean }>;
-	/** 读取内容; 已打开的脏文档优先返回编辑器里的内容而不是磁盘内容。 */
-	read(uri: string): Promise<string | undefined>;
+	/** 读取磁盘或文件系统提供器内容。打开文档由索引单独维护。 */
+	read(uri: string, maxLength?: number): Promise<string | undefined>;
+	isEligible?(uri: string): boolean;
 	/** 把 `@import` / `@use` 的 specifier 解析成候选 uri。 */
 	resolveImport(fromUri: string, specifier: string): readonly string[];
 	/** 监听范围内文件的变化; 返回取消函数。 */
-	watch(globs: readonly string[], listener: (event: StyleFileEvent) => void): () => void;
+	watch(
+		globs: readonly string[],
+		listener: (event: StyleFileEvent) => void,
+		rootUri?: string
+	): () => void;
+	watchImports?(uris: readonly string[], listener: (event: StyleFileEvent) => void): () => void;
 }
 
 export interface FileReader {
 	/** 读取工作区内文件; 不允许或失败时返回 undefined。 */
-	read(uri: string): Promise<string | undefined>;
+	read(uri: string, maxLength?: number): Promise<string | undefined>;
 	/** 把 `@import`/`@use` 的目标解析为 uri 候选列表。 */
 	resolveImport(fromUri: string, specifier: string, includePaths: readonly string[]): string[];
 	/** 工作区是否受信任。 */

@@ -27,16 +27,17 @@ export interface CompiledPatterns {
 	readonly invalid: readonly string[];
 }
 
-/** 转义正则元字符; `*` 与 `?` 由调用处单独处理, 不在这里转义。 */
+const compiledByInput = new WeakMap<readonly string[], CompiledPatterns>();
+
+/** 转义作为字面量使用的正则元字符。 */
 function escapeLiteral(char: string): string {
-	return /[\\^$.|+()[\]{}]/.test(char) ? `\\${char}` : char;
+	return /[\\^$.|+*?()[\]{}]/.test(char) ? `\\${char}` : char;
 }
 
 /**
  * glob → 正则。
  *
- * 字符类 `[...]` 原样保留 (含内部的 `\` 转义与前导 `!` / `^` 取反), 因为 gitignore
- * 的字符类语义与正则一致; 未闭合的 `[` 退化成字面量。
+ * 字符类保留范围和取反语义, 将 glob 的转义转换为正则字面量。未闭合的 `[` 按字面量处理。
  */
 function globToRegExpSource(glob: string): string {
 	let source = "";
@@ -102,10 +103,24 @@ function findClassEnd(glob: string, start: number): number {
 
 /** gitignore 用 `[!…]` 取反, 正则用 `[^…]`。 */
 function normalizeClass(text: string): string {
-	return text.startsWith("[!") ? `[^${text.slice(2)}` : text;
+	const negated = text[1] === "!" || text[1] === "^";
+	const body = text.slice(negated ? 2 : 1, -1);
+	let source = negated ? "[^" : "[";
+	for (let i = 0; i < body.length; i += 1) {
+		const char = body[i];
+		if (char === "\\" && i + 1 < body.length) {
+			const literal = body[++i];
+			source += literal === "-" ? "\\-" : escapeLiteral(literal);
+		} else {
+			source += char === "-" ? "-" : escapeLiteral(char);
+		}
+	}
+	return `${source}]`;
 }
 
 export function compilePatterns(raw: readonly string[]): CompiledPatterns {
+	const cached = compiledByInput.get(raw);
+	if (cached) return cached;
 	const patterns: CompiledPattern[] = [];
 	const invalid: string[] = [];
 
@@ -126,10 +141,17 @@ export function compilePatterns(raw: readonly string[]): CompiledPatterns {
 			continue;
 		}
 
-		patterns.push({ negated, regex: new RegExp(`^${globToRegExpSource(body)}$`, "i") });
+		try {
+			patterns.push({ negated, regex: new RegExp(`^${globToRegExpSource(body)}$`, "i") });
+		} catch (error) {
+			if (!(error instanceof SyntaxError)) throw error;
+			invalid.push(entry);
+		}
 	}
 
-	return { patterns, invalid };
+	const compiled = { patterns, invalid };
+	compiledByInput.set(raw, compiled);
+	return compiled;
 }
 
 /** 最后一个命中的模式决定结果; 无命中视为不匹配。 */

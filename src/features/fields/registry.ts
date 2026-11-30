@@ -24,7 +24,8 @@ import {
 	serialize,
 	type TargetFormat,
 } from "../../core/serializer.js";
-import type { ResolvedColor, SerializerOptions } from "../../core/types.js";
+import type { HdrToneMapping, ResolvedColor, SerializerOptions } from "../../core/types.js";
+import { previewSrgb, resolvedPreview } from "../highlight/preview-color.js";
 
 export type FieldId =
 	| "preview"
@@ -358,7 +359,8 @@ export function targetForSyntax(syntax: string): TargetFormat | undefined {
 export function fieldValue(
 	field: FieldId,
 	resolved: ResolvedColor,
-	options: SerializerOptions
+	options: SerializerOptions,
+	hdrToneMapping: HdrToneMapping = "none"
 ): string | undefined {
 	const target = fieldTarget(field);
 	if (target) return serialize(resolved, target, options).text;
@@ -393,9 +395,16 @@ export function fieldValue(
 			return exactNamedColor(coords);
 		}
 		case "contrast-on-white":
-			return formatNumber(contrastAgainstExtremes(resolved).onWhite, 3);
-		case "contrast-on-black":
-			return formatNumber(contrastAgainstExtremes(resolved).onBlack, 3);
+		case "contrast-on-black": {
+			const preview = resolvedPreview(
+				previewSrgb(resolved, options.gamutMapping, hdrToneMapping)
+			);
+			const contrast = contrastAgainstExtremes(preview);
+			return formatNumber(
+				field === "contrast-on-white" ? contrast.onWhite : contrast.onBlack,
+				3
+			);
+		}
 		default:
 			return undefined;
 	}

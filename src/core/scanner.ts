@@ -15,8 +15,9 @@ import {
 	isTokenNode,
 	nodeSourceIndices,
 	parseComponentValues,
-	tokenizeCss,
+	scanTokens,
 	type ComponentValue,
+	type CSSToken,
 } from "./csstools-bridge.js";
 import {
 	DYNAMIC_RANGE_LIMIT_KEYWORDS,
@@ -43,7 +44,11 @@ import type {
 	ResolveVariable,
 	SpecLevel,
 } from "./types.js";
-import { substituteVariables, type SubstitutionResult } from "./variable-substitution.js";
+import {
+	substituteVariables,
+	varArguments,
+	type SubstitutionResult,
+} from "./variable-substitution.js";
 
 /** 颜色名的识别范围。 */
 export type MatchWords = "off" | "css-like" | "all";
@@ -54,6 +59,7 @@ export interface ScanOptions extends ParseOptions {
 	readonly cssLikeLanguage: boolean;
 	readonly scanComments: boolean;
 	readonly scanStrings: boolean;
+	readonly lineComments?: boolean;
 	/** 超过该数量后停止扫描, 由调用方决定如何提示。 */
 	readonly maxMatches: number;
 	/**
@@ -95,6 +101,15 @@ const CSS_LIKE_LANGUAGES: ReadonlySet<string> = new Set([
 
 export function isCssLikeLanguage(languageId: string): boolean {
 	return CSS_LIKE_LANGUAGES.has(languageId);
+}
+
+export function supportsLineComments(languageId: string): boolean {
+	return (
+		languageId === "scss" ||
+		languageId === "sass" ||
+		languageId === "less" ||
+		languageId === "stylus"
+	);
 }
 
 /**
@@ -234,15 +249,6 @@ function atKeywordOfNode(node: ComponentValue): string | undefined {
 	return (token[4] as { value: string }).value;
 }
 
-/** `var(--brand)` 的第一个自定义属性实参。 */
-function customPropertyOfVarNode(node: ComponentValue): string | undefined {
-	for (const inner of node.value as ComponentValue[]) {
-		const ident = identOfNode(inner);
-		if (ident?.startsWith("--")) return ident;
-	}
-	return undefined;
-}
-
 /** 判断标识符是否值得尝试解析为颜色。 */
 function identifierIsColorCandidate(ident: string, options: ScanOptions): boolean {
 	const lower = ident.toLowerCase();
@@ -364,7 +370,7 @@ function branchesFor(
 /** 代换后的文本必须真的是一个颜色; 否则该候选不产出 match。 */
 function colorOfText(css: string, options: ScanOptions): ParsedColor | undefined {
 	const parsed = parseColorText(css, options);
-	return parsed?.resolved ? parsed : undefined;
+	return parsed && parsed.resolution !== "invalid" ? parsed : undefined;
 }
 
 /** `var(--brand)` / `$brand` / `@brand` 这类整体引用。 */
@@ -511,7 +517,7 @@ function collectCandidates(
 			// 各自还要有色块。
 			// 刻意不加进 functionWhitelist —— 那个白名单的语义是"颜色函数", var 不是。
 			if (variablesEnabled(options) && name === "var") {
-				const customProperty = customPropertyOfVarNode(node);
+				const customProperty = varArguments(node)?.name;
 				if (customProperty) out.push({ range, variable: customProperty });
 				// fallback 里的实色始终按全量收集, 这样 `rgb(var(--a, #fff) / .4)` 的 `#fff`
 				// 与 `var(--a, #fff)` 单独出现时得到同样的色块。
@@ -536,15 +542,17 @@ function collectCandidates(
 				// 而代换变量之后它是可解析的。因此标记为"含变量", 求值时先代换; 同时继续下降,
 				// 让内层引用各自也有色块 (与上面 `var()` 分支的取舍一致)。
 				const inner: Candidate[] = [];
-				collectCandidates(
-					node.value,
-					offset,
-					options,
-					inner,
-					inDynamicRangeLimit,
-					whitelist,
-					"variables"
-				);
+				if (variablesEnabled(options) && options.resolveVariable) {
+					collectCandidates(
+						node.value,
+						offset,
+						options,
+						inner,
+						inDynamicRangeLimit,
+						whitelist,
+						"variables"
+					);
+				}
 				const hasVariables = inner.some(
 					candidate =>
 						candidate.variable !== undefined && candidate.variable.startsWith("--")
@@ -661,56 +669,123 @@ interface TextSegment {
 	readonly offset: number;
 }
 
-function segmentsFor(text: string, options: ScanOptions): TextSegment[] {
-	const segments: TextSegment[] = [{ text, offset: 0 }];
-	if (!options.scanComments && !options.scanStrings) return segments;
-
-	const extra: TextSegment[] = [];
-	for (const token of tokenizeCss(text)) {
-		const type = token[0];
-		if (options.scanComments && type === "comment") {
-			const raw = token[1];
-			const inner = raw.replace(/^\/\*/, "").replace(/\*\/$/, "");
-			extra.push({ text: inner, offset: token[2] + 2 });
-		}
-		if (options.scanStrings && type === "string-token") {
-			const value = (token[4] as { value: string }).value;
-			// 引号占 1 个字符, 内容从 start + 1 开始; 含转义时跳过以免范围错位。
-			if (token[1].length === value.length + 2) {
-				extra.push({ text: value, offset: token[2] + 1 });
-			}
-		}
+function extraSegment(token: CSSToken, options: ScanOptions): TextSegment | undefined {
+	if (options.scanComments && token[0] === "comment") {
+		const raw = token[1];
+		const inner = raw.startsWith("/*") && raw.endsWith("*/") ? raw.slice(2, -2) : raw.slice(2);
+		return { text: inner, offset: token[2] + 2 };
 	}
-	return [...segments, ...extra];
+	if (options.scanStrings && token[0] === "string-token") {
+		const value = token[4].value;
+		// 含转义时跳过以免范围错位。
+		if (token[1].length === value.length + 2) return { text: value, offset: token[2] + 1 };
+	}
+	return undefined;
 }
 
-/** 扫描一段文本。 */
-export function scanText(text: string, options: ScanOptions): ScanResult {
+const TOKENS_PER_BATCH = 256;
+const MAX_EXPRESSION_TOKENS = 4096;
+const MAX_EXPRESSION_DEPTH = 64;
+
+/** 大括号分隔样式块, 超出处理预算的表达式整体跳过。 */
+function* tokenBatches(
+	text: string,
+	options: ScanOptions,
+	onSkip: () => void,
+	extras?: TextSegment[]
+): Generator<CSSToken[]> {
+	const closing: string[] = [];
+	let tokens: CSSToken[] = [];
+	let work = 0;
+	let expressionStart = 0;
+	let skipping = false;
+	for (const token of scanTokens(text, extras !== undefined && options.lineComments === true)) {
+		const type = token[0];
+		if (extras) {
+			const extra = extraSegment(token, options);
+			if (extra) extras.push(extra);
+		}
+		if (closing.length === 0) expressionStart = tokens.length;
+		if (type === "function-token" || type === "(-token") closing.push(")-token");
+		else if (type === "[-token") closing.push("]-token");
+		else if (type === "{-token" && closing.length > 0) closing.push("}-token");
+		else if (type === closing.at(-1)) closing.pop();
+		if (
+			!skipping &&
+			(closing.length > MAX_EXPRESSION_DEPTH ||
+				tokens.length - expressionStart >= MAX_EXPRESSION_TOKENS)
+		) {
+			onSkip();
+			yield tokens.slice(0, expressionStart);
+			tokens = [];
+			skipping = true;
+		}
+		if (skipping) {
+			work += 1;
+			if (work >= TOKENS_PER_BATCH) {
+				work = 0;
+				yield [];
+			}
+			if (closing.length === 0) skipping = false;
+			continue;
+		}
+		if (closing.length === 0 && (type === "{-token" || type === "}-token")) {
+			if (tokens.length > 0) yield tokens;
+			tokens = [];
+			work = 0;
+			continue;
+		}
+		tokens.push(token);
+		work += 1;
+		if (work < TOKENS_PER_BATCH) continue;
+		work = 0;
+		if (closing.length === 0 && !(type === "delim-token" && token[1] === "$")) {
+			yield tokens;
+			tokens = [];
+		} else {
+			yield [];
+		}
+	}
+	if (tokens.length > 0) yield tokens;
+}
+
+/** 消费单次扫描的批次。调用方可在任意批次之间让出扩展宿主。 */
+export function* scanTextWork(text: string, options: ScanOptions): Generator<void, ScanResult> {
 	const matches: ColorMatch[] = [];
 	let truncated = false;
+	const markSkipped = () => {
+		truncated = true;
+	};
 	// 白名单在整次扫描中不变, 必须在循环外构造 (放在循环里会为每个函数节点重建 Set)。
 	const whitelist = functionWhitelist({
 		cssColor6: options.cssColor6,
 		cssColorHdr: options.cssColorHdr,
 	});
 
-	for (const segment of segmentsFor(text, options)) {
-		const nodes = parseComponentValues(segment.text);
+	const extras: TextSegment[] = [];
+	function* batches(): Generator<{
+		tokens: CSSToken[];
+		offset: number;
+		inDynamicRangeLimit: boolean;
+	}> {
+		const mainDynamic = text.includes(DYNAMIC_RANGE_LIMIT_PROPERTY);
+		for (const tokens of tokenBatches(text, options, markSkipped, extras))
+			yield { tokens, offset: 0, inDynamicRangeLimit: mainDynamic };
+		for (const extra of extras) {
+			const inDynamicRangeLimit = extra.text.includes(DYNAMIC_RANGE_LIMIT_PROPERTY);
+			for (const tokens of tokenBatches(extra.text, options, markSkipped))
+				yield { tokens, offset: extra.offset, inDynamicRangeLimit };
+		}
+	}
+
+	for (const { tokens, offset, inDynamicRangeLimit } of batches()) {
+		const nodes = parseComponentValues(tokens);
 		const candidates: Candidate[] = [];
-		const inDynamicRangeLimit = segment.text.includes(DYNAMIC_RANGE_LIMIT_PROPERTY);
-		collectCandidates(
-			nodes,
-			segment.offset,
-			options,
-			candidates,
-			inDynamicRangeLimit,
-			whitelist
-		);
+		collectCandidates(nodes, offset, options, candidates, inDynamicRangeLimit, whitelist);
 
 		for (const candidate of candidates) {
 			if (matches.length >= options.maxMatches) {
-				truncated = true;
-				break;
+				return { matches: dedupe(matches), truncated: true };
 			}
 			const raw = text.slice(candidate.range.start, candidate.range.end);
 			// Less 的 `@brand: …` 定义位置与引用位置同型; 先挡掉再求值, 省掉一次无用解析。
@@ -751,10 +826,18 @@ export function scanText(text: string, options: ScanOptions): ScanResult {
 				...(evaluated.resolvedVia ? { resolvedVia: evaluated.resolvedVia } : {}),
 			});
 		}
-		if (truncated) break;
+		yield;
 	}
 
 	return { matches: dedupe(matches), truncated };
+}
+
+export function scanText(text: string, options: ScanOptions): ScanResult {
+	const work = scanTextWork(text, options);
+	for (;;) {
+		const step = work.next();
+		if (step.done) return step.value;
+	}
 }
 
 /** 在已排序的 match 列表中按 offset 查找。 */

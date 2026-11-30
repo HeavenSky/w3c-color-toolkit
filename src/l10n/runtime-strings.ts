@@ -159,11 +159,16 @@ export const RUNTIME_STRINGS = {
 	// 转换
 	"convert.rejectedContextual": "Cannot convert a context dependent color: {0}",
 	"convert.rejectedInvalid": "The selection is not a single valid color expression.",
-	"convert.rejectedAlphaLoss": "{0} cannot express alpha. Change convert.alphaLoss to allow it.",
-	"convert.confirmAlphaLoss": "Alpha will be dropped. Continue?",
+	"convert.rejectedAlphaLoss":
+		"{0} cannot preserve this alpha. Change convert.alphaLoss to allow it.",
+	"convert.confirmAlphaLoss": "Alpha information will be lost. Continue?",
 	"convert.confirmMissingComponents": "Missing components will be computed. Continue?",
 	"convert.rejectedNamedColor": "No exact color name matches this color.",
 	"convert.failedSelections": "No changes were written. Failed selections: {0}",
+	"convert.documentChanged": "The document changed. Select the colors again and retry.",
+	"convert.overlappingSelections":
+		"The selected colors overlap. Select separate color ranges and retry.",
+	"convert.editFailed": "The editor could not apply the color conversion. Try again.",
 	"convert.yes": "Convert",
 	"convert.cancel": "Cancel",
 

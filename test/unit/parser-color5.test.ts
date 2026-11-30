@@ -130,6 +130,13 @@ describe("contrast-color()", () => {
 });
 
 describe("device-cmyk() 无 ICC fallback", () => {
+	it("混合黑版同时保留各颜色通道", () => {
+		const color = resolvedOf("device-cmyk(0 0.5 1 0.4)");
+		const rgb = convertTo(color, "srgb").coords;
+		expect(rgb[0]).toBeCloseTo(0.6, 10);
+		expect(rgb[1]).toBeCloseTo(0.3, 10);
+		expect(rgb[2]).toBeCloseTo(0, 10);
+	});
 	it("按 CSS Color 5 的朴素公式求值并标记为近似", () => {
 		const result = parse("device-cmyk(0 0.5 1 0)");
 		expect(result.resolution).toBe("resolved");

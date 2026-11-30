@@ -20,9 +20,9 @@ Variable references are recognized in the languages listed in `advanced.variable
 
 **Definitions are found by glob, not by following `@import`.** Stylesheets are often combined by a JavaScript bundler with no CSS-level import, so an import graph would never reach the token file. The extension indexes every file matched by `advanced.variables.lookupGlobs` and keeps the index current with a file watcher.
 
-- `@import`, `@use` and `@forward` still add files the globs missed.
+- `@import`, `@use` and `@forward` still add files the globs missed. If you remove the last import of a file that the globs missed and the file is closed, its definitions leave the index.
 - `node_modules`, `dist`, `out`, `build`, `coverage`, `.git`, `.next`, `.nuxt` and `.svelte-kit` are always skipped.
-- `advanced.variables.maxIndexedFiles` caps the index.
+- In a multi-root workspace, each folder uses its own `advanced.variables.lookupGlobs` and `advanced.variables.maxIndexedFiles` settings.
 - Open files are read from the editor, so a new definition takes effect before you save.
 - Right after startup, colors defined in other files may appear a moment late while the index is built.
 
@@ -49,8 +49,8 @@ Definitions are read from a real stylesheet syntax tree, so a commented-out defi
 }
 ```
 
-- A fallback applies when the variable is not found: `var(--missing, 1 2 3)`.
-- A reference cycle, or nesting deeper than `advanced.variables.maxResolveDepth`, counts as no definition.
+- A fallback applies when the variable has no usable definition, including cyclic references. `var(--missing,)` is a valid empty fallback.
+- Substitution stops when expansion exceeds `advanced.variables.maxResolveDepth` or the per-expression size or reference limit.
 - When the variable is not unique, each candidate is substituted into the whole expression, so the hover shows `rgb(148 163 184 / 0.4)` rather than a bare triplet.
 - A preprocessor variable used this way, such as `rgba($brand, 0.4)`, is not resolved as a whole, because it would produce the SCSS or Less `rgba(color, alpha)` overload rather than CSS; the inner `$brand` still gets its own swatch.
 

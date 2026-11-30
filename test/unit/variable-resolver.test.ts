@@ -315,3 +315,26 @@ describe("@color-profile", () => {
 		expect(symbols.colorProfileFallbacks.get("--p")).toBe("#123456");
 	});
 });
+it("嵌套 root 与 @scope 的定义是上下文候选", () => {
+	const uri = "file:///w/scope.css";
+	const css = ".item { :root { --nested: red } } @scope (.item) { :root { --scoped: blue } }";
+	const collected = collectStylesheet({ uri, languageId: "css", getText: () => css });
+	expect(collected.definitions.map(definition => definition.isRoot)).toEqual([false, false]);
+	expect(collected.definitions[1].conditional).toBe(true);
+});
+
+it("同一 SCSS 作用域内的 !default 不覆盖已赋值变量", () => {
+	const uri = "file:///w/theme.scss";
+	const css = "$brand: red; $brand: blue !default; .card { color: $brand; }";
+	const { definitions } = collectStylesheet({ uri, languageId: "scss", getText: () => css });
+	const resolved = lookupVariable(
+		"$brand",
+		{ fromUri: uri, atOffset: css.lastIndexOf("$brand") },
+		{
+			definitions: new Map([["$brand", definitions]]),
+			colorProfileFallbacks: new Map(),
+			version: 1,
+		}
+	);
+	expect(resolved).toMatchObject({ kind: "resolved", rawValue: "red" });
+});

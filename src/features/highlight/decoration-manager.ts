@@ -88,22 +88,40 @@ function optionsFor(key: DecorationKey): vscode.DecorationRenderOptions {
 }
 
 export class DecorationManager implements vscode.Disposable {
-	private readonly types = new Map<string, vscode.TextEditorDecorationType>();
+	private readonly types = new Map<
+		string,
+		{ readonly type: vscode.TextEditorDecorationType; references: number }
+	>();
 	/** 每个编辑器当前使用过的 key, 用于清空不再使用的装饰。 */
-	private readonly appliedByEditor = new Map<string, Set<string>>();
+	private readonly appliedByEditor = new Map<vscode.TextEditor, Set<string>>();
 
 	get typeCount(): number {
 		return this.types.size;
 	}
 
-	private typeFor(key: DecorationKey): vscode.TextEditorDecorationType {
+	private typeFor(key: DecorationKey, addReference: boolean): vscode.TextEditorDecorationType {
 		const id = keyOf(key);
-		let type = this.types.get(id);
-		if (!type) {
-			type = vscode.window.createTextEditorDecorationType(optionsFor(key));
-			this.types.set(id, type);
+		let entry = this.types.get(id);
+		if (!entry) {
+			entry = {
+				type: vscode.window.createTextEditorDecorationType(optionsFor(key)),
+				references: 0,
+			};
+			this.types.set(id, entry);
 		}
-		return type;
+		if (addReference) entry.references += 1;
+		return entry.type;
+	}
+
+	private release(editor: vscode.TextEditor, id: string): void {
+		const entry = this.types.get(id);
+		if (!entry) return;
+		editor.setDecorations(entry.type, []);
+		entry.references -= 1;
+		if (entry.references === 0) {
+			entry.type.dispose();
+			this.types.delete(id);
+		}
 	}
 
 	/** 一次性把某个编辑器的全部装饰应用完成。 */
@@ -111,43 +129,48 @@ export class DecorationManager implements vscode.Disposable {
 		editor: vscode.TextEditor,
 		groups: ReadonlyMap<string, { key: DecorationKey; ranges: vscode.Range[] }>
 	): void {
-		const editorId = editor.document.uri.toString();
-		const previous = this.appliedByEditor.get(editorId) ?? new Set<string>();
+		const previous = this.appliedByEditor.get(editor);
 		const current = new Set<string>();
 
 		for (const [, group] of groups) {
 			const id = keyOf(group.key);
+			const addReference = !previous?.has(id) && !current.has(id);
 			current.add(id);
-			editor.setDecorations(this.typeFor(group.key), group.ranges);
+			editor.setDecorations(this.typeFor(group.key, addReference), group.ranges);
 		}
 
 		// 上一轮用过但这一轮没有的 key 需要显式清空, 否则残留装饰。
-		for (const id of previous) {
+		for (const id of previous ?? []) {
 			if (current.has(id)) continue;
-			const type = this.types.get(id);
-			if (type) editor.setDecorations(type, []);
+			this.release(editor, id);
 		}
-		this.appliedByEditor.set(editorId, current);
+		if (current.size > 0) this.appliedByEditor.set(editor, current);
+		else this.appliedByEditor.delete(editor);
 	}
 
 	/** 清空某个编辑器的全部装饰。 */
 	clear(editor: vscode.TextEditor): void {
-		const editorId = editor.document.uri.toString();
-		const applied = this.appliedByEditor.get(editorId);
+		const applied = this.appliedByEditor.get(editor);
 		if (!applied) return;
-		for (const id of applied) {
-			const type = this.types.get(id);
-			if (type) editor.setDecorations(type, []);
-		}
-		this.appliedByEditor.delete(editorId);
+		for (const id of applied) this.release(editor, id);
+		this.appliedByEditor.delete(editor);
 	}
 
 	forget(documentUri: string): void {
-		this.appliedByEditor.delete(documentUri);
+		for (const editor of this.appliedByEditor.keys()) {
+			if (editor.document.uri.toString() === documentUri) this.clear(editor);
+		}
+	}
+
+	retainVisible(editors: readonly vscode.TextEditor[]): void {
+		const visible = new Set(editors);
+		for (const editor of this.appliedByEditor.keys()) {
+			if (!visible.has(editor)) this.clear(editor);
+		}
 	}
 
 	dispose(): void {
-		for (const type of this.types.values()) type.dispose();
+		for (const { type } of this.types.values()) type.dispose();
 		this.types.clear();
 		this.appliedByEditor.clear();
 	}

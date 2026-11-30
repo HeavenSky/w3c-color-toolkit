@@ -1,16 +1,13 @@
 /**
  * Hover Provider。
  *
- * 优先使用共享索引; 索引尚未就绪时只对光标所在行做一次局部解析,
- * 随后由完整索引替换 (避免旧 Color Info 每次 Hover 都重扫当前行)。
+ * 使用共享索引获取跨行颜色和变量上下文。
  */
 import * as vscode from "vscode";
 
 import { isDocumentHidden } from "../../configuration/disable-gate.js";
 import type { RuntimeConfiguration } from "../../configuration/load.js";
-import { scanText } from "../../core/scanner.js";
-import type { ColorMatch } from "../../core/types.js";
-import { scanOptionsFor, type DocumentIndexManager } from "../../index/document-index-manager.js";
+import type { DocumentIndexManager } from "../../index/document-index-manager.js";
 
 import { renderHover } from "./info-renderer.js";
 
@@ -20,17 +17,26 @@ export class ColorHoverProvider implements vscode.HoverProvider {
 		private readonly getConfig: (document: vscode.TextDocument) => RuntimeConfiguration
 	) {}
 
-	provideHover(
+	async provideHover(
 		document: vscode.TextDocument,
-		position: vscode.Position
-	): vscode.ProviderResult<vscode.Hover> {
+		position: vscode.Position,
+		token?: vscode.CancellationToken
+	): Promise<vscode.Hover | undefined> {
 		const config = this.getConfig(document);
-		// 闸门必须在 findMatch 之前: 那里有"索引未就绪时只扫当前行"的兜底路径,
-		// 放在后面会让隐身文档仍然弹出 Hover。
 		if (isDocumentHidden(document, config) || !config.infoEnabled) return undefined;
 
 		const offset = document.offsetAt(position);
-		const match = this.findMatch(document, config, offset, position);
+		const version = document.version;
+		const snapshot = await this.manager.ensure(document);
+		const index = this.manager.indexOf(document);
+		if (
+			!snapshot ||
+			index?.current !== snapshot ||
+			document.version !== version ||
+			token?.isCancellationRequested
+		)
+			return undefined;
+		const match = index.findAtOffset(offset);
 		if (!match) return undefined;
 
 		const range = new vscode.Range(
@@ -38,39 +44,5 @@ export class ColorHoverProvider implements vscode.HoverProvider {
 			document.positionAt(match.range.end)
 		);
 		return new vscode.Hover(renderHover(match, config), range);
-	}
-
-	private findMatch(
-		document: vscode.TextDocument,
-		config: RuntimeConfiguration,
-		offset: number,
-		position: vscode.Position
-	): ColorMatch | undefined {
-		const index = this.manager.indexOf(document);
-		if (index?.current) {
-			// 新鲜度必须先于命中判断: 编辑后有合并刷新窗口, 窗口内旧索引仍可能命中旧
-			// offset, 直接返回会把颜色和范围都对到已过期的文本上。
-			if (index.isFreshFor(document.version)) {
-				const found = index.findAtOffset(offset);
-				if (found) return found;
-				// 索引是最新的且没有命中, 说明光标处确实没有颜色。
-				return undefined;
-			}
-		}
-
-		// 索引未就绪: 只解析当前行, 保证首次 Hover 也有结果。
-		const line = document.lineAt(position.line);
-		const lineOffset = document.offsetAt(line.range.start);
-		const result = scanText(line.text, scanOptionsFor(config, document.languageId));
-		const local = result.matches.find(
-			candidate =>
-				candidate.range.start + lineOffset <= offset &&
-				offset < candidate.range.end + lineOffset
-		);
-		if (!local) return undefined;
-		return {
-			...local,
-			range: { start: local.range.start + lineOffset, end: local.range.end + lineOffset },
-		};
 	}
 }

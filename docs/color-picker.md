@@ -41,4 +41,4 @@ Third-party color extensions, such as Tailwind CSS IntelliSense or Volar, cannot
 ## Know the limits VS Code sets
 
 - At most `editor.colorDecoratorsLimit` swatches (500 by default) are shown per editor; the extension stops reporting at that number and logs it.
-- The extension sets `editor.defaultColorDecorators` to `never`, because the hex, `rgb()` and `hsl()` forms VS Code's default provider recognizes are a subset of what the extension reports. The Settings UI shows this as "default value overridden by extension"; set it back to `auto` or `always` if you prefer.
+- VS Code handles `editor.defaultColorDecorators`. When you turn off the extension's swatches or exclude a file, VS Code can show its default swatches according to your editor settings.

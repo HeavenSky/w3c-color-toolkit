@@ -8,15 +8,20 @@
 import { execFileSync } from "node:child_process";
 import { join } from "node:path";
 
+const CHECK_TIMEOUT_MS = 60_000;
+
 /** 跑一个生成脚本的 --check 模式; 失败时把它的输出作为问题描述。 */
 function drift(root, script, label) {
 	try {
 		execFileSync(process.execPath, [join(root, script), "--check"], {
 			cwd: root,
 			stdio: "pipe",
+			timeout: CHECK_TIMEOUT_MS,
+			killSignal: "SIGKILL",
 		});
 		return [];
 	} catch (error) {
+		if (error.code === "ETIMEDOUT") return [`${label} 生成检查超时`];
 		const detail = `${error.stdout ?? ""}${error.stderr ?? ""}`.trim();
 		return [`${label} 已漂移, 请重新生成${detail ? `:\n${detail}` : ""}`];
 	}
@@ -32,9 +37,12 @@ export default function checks(root) {
 				execFileSync(process.execPath, [join(root, "scripts/smoke.mjs")], {
 					cwd: root,
 					stdio: "pipe",
+					timeout: CHECK_TIMEOUT_MS,
+					killSignal: "SIGKILL",
 				});
 				return [];
 			} catch (error) {
+				if (error.code === "ETIMEDOUT") return ["冒烟检查超时"];
 				const detail = `${error.stdout ?? ""}${error.stderr ?? ""}`.trim();
 				return [`冒烟检查失败${detail ? `:\n${detail}` : ""}`];
 			}

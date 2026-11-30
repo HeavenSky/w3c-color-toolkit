@@ -65,10 +65,10 @@ describe("package.json 基本声明", () => {
 		expect(pkg.l10n).toBe("./l10n");
 	});
 
-	it("把内置默认颜色提供器关掉, 避免与本扩展的色块叠加", () => {
-		// VS Code 会把多个 DocumentColorProvider 的色块叠加渲染 (不按 range 去重),
-		// 而内置默认提供器认的写法是本扩展的真子集, 因此默认关掉它。
-		expect(contributes.configurationDefaults["editor.defaultColorDecorators"]).toBe("never");
+	it("保留宿主默认色块设置", () => {
+		expect(
+			contributes.configurationDefaults?.["editor.defaultColorDecorators"]
+		).toBeUndefined();
 	});
 
 	it("不内置任何默认快捷键", () => {

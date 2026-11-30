@@ -38,10 +38,13 @@ export interface StyleDeclaration {
 	readonly prop: string;
 	/** 值; 已 trim, 注释由 PostCSS 剥离, SCSS 的 `!default` / `!global` 已去掉。 */
 	readonly value: string;
+	readonly defaultAssignment?: boolean;
 	/** 由外到内的祖先链; 顶层声明为空数组。 */
 	readonly ancestors: readonly StyleAncestor[];
 	/** 声明起点的 UTF-16 offset。 */
 	readonly offset: number;
+	/** 声明原始值的 UTF-16 区间, 用于验证颜色写入位置。 */
+	readonly valueRange?: StyleScope;
 	/** 直接所在块的 offset 区间 `[start, end)`; 顶层声明没有。 */
 	readonly scope?: StyleScope;
 }
@@ -73,12 +76,20 @@ const IMPORT_AT_RULES: ReadonlySet<string> = new Set(["import", "use", "forward"
 /** SCSS 赋值标志; 它们不属于值本身。 */
 const SCSS_FLAGS: readonly string[] = ["!default", "!global"];
 
-function stripScssFlags(value: string): string {
+function scssValue(value: string): {
+	value: string;
+	defaultAssignment?: boolean;
+	globalAssignment?: boolean;
+} {
 	let out = value.trim();
+	let defaultAssignment: boolean | undefined;
+	let globalAssignment: boolean | undefined;
 	for (;;) {
 		const lower = out.toLowerCase();
 		const flag = SCSS_FLAGS.find(candidate => lower.endsWith(candidate));
-		if (!flag) return out;
+		if (!flag) return { value: out, defaultAssignment, globalAssignment };
+		if (flag === "!default") defaultAssignment = true;
+		if (flag === "!global") globalAssignment = true;
 		out = out.slice(0, out.length - flag.length).trim();
 	}
 }
@@ -177,13 +188,32 @@ export function readStylesheet(document: TextDocumentLike): StylesheetFacts {
 
 	root.walk(node => {
 		if (node.type === "decl") {
+			const offset = node.source?.start?.offset;
+			const assignment =
+				node.prop.startsWith("$") &&
+				(document.languageId === "scss" || document.languageId === "sass")
+					? scssValue(node.value)
+					: { value: node.value.trim() };
+			const valueStart =
+				offset === undefined
+					? undefined
+					: offset + node.prop.length + (node.raws.between?.length ?? 1);
 			declarations.push({
 				prop: node.prop,
-				value: stripScssFlags(node.value),
+				value: assignment.value,
+				...(assignment.defaultAssignment ? { defaultAssignment: true } : {}),
 				ancestors: ancestorsOf(node),
-				offset: node.source?.start?.offset ?? 0,
+				offset: offset ?? 0,
+				valueRange:
+					valueStart === undefined
+						? undefined
+						: {
+								start: valueStart,
+								end:
+									valueStart + (node.raws.value?.raw.length ?? node.value.length),
+							},
 				// SCSS 的 `!global` 赋值写在块内也是顶层变量。
-				scope: /!global\b/i.test(node.value) ? undefined : scopeOf(node),
+				scope: assignment.globalAssignment ? undefined : scopeOf(node),
 			});
 			return;
 		}
@@ -191,11 +221,21 @@ export function readStylesheet(document: TextDocumentLike): StylesheetFacts {
 
 		// Less 的 `@brand: #ff8800;` 是 at-rule 而不是声明, 这里翻译回声明形态。
 		if ((node as { variable?: boolean }).variable === true) {
+			const offset = node.source?.start?.offset;
+			const valueStart =
+				offset === undefined
+					? undefined
+					: offset + node.name.length + 1 + (node.raws.afterName?.length ?? 1);
+			const value = (node as { value?: string }).value ?? node.params;
 			declarations.push({
 				prop: `@${node.name}`,
-				value: stripScssFlags((node as { value?: string }).value ?? node.params),
+				value: value.trim(),
 				ancestors: ancestorsOf(node),
-				offset: node.source?.start?.offset ?? 0,
+				offset: offset ?? 0,
+				valueRange:
+					valueStart === undefined
+						? undefined
+						: { start: valueStart, end: valueStart + value.length },
 				scope: scopeOf(node),
 			});
 			return;

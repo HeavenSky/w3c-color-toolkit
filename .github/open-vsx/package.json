@@ -1,0 +1,7 @@
+{
+  "name": "w3c-color-toolkit-open-vsx-release",
+  "private": true,
+  "dependencies": {
+    "ovsx": "1.4.0"
+  }
+}

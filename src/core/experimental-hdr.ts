@@ -11,17 +11,18 @@
  * - `jzczhz()`: Jz 的 100% = 1, Cz 的 100% = 0.5, hue 为 `<hue>`。
  * 使用 `<number>` 时不涉及该假设。
  */
-import { buildResolved } from "./colorjs-bridge.js";
+import { buildResolved, convertTo } from "./colorjs-bridge.js";
 import {
 	functionName,
 	isFromKeyword,
 	readAlpha,
 	readChannel,
 	readHue,
+	readNumeric,
 	splitFunctionArguments,
 	type ComponentValue,
 } from "./csstools-bridge.js";
-import type { ColorDiagnostic, ResolvedColor } from "./types.js";
+import type { ColorDiagnostic, ContextualBranch, ResolvedColor } from "./types.js";
 import { createDiagnostic } from "./types.js";
 
 /** 每个 HDR 函数的百分比参考值。 */
@@ -73,11 +74,7 @@ function parseHdrChannelFunction(name: string, node: ComponentValue): HdrParseRe
 	const alpha = readAlpha(args.alpha);
 	if (alpha === undefined) return undefined;
 
-	const resolved = buildResolved({
-		cssSpace: name,
-		channels: [first, second, third],
-		alpha: Number.isNaN(alpha) ? 0 : alpha,
-	});
+	const resolved = buildResolved({ cssSpace: name, channels: [first, second, third], alpha });
 
 	return { resolved, syntax: name, headroomDependent: false, usedName: name, diagnostics: [] };
 }
@@ -110,9 +107,72 @@ export function parseHdrFunction(node: ComponentValue): HdrParseResult | undefin
 	return undefined;
 }
 
+export function hdrHeadroomPreview(
+	node: ComponentValue,
+	headroom: number,
+	resolve: (node: ComponentValue) => ResolvedColor | undefined
+): { branches: ContextualBranch[]; preview?: ResolvedColor } {
+	const args = splitFunctionArguments(node);
+	const choices = new Map<number, ResolvedColor>();
+	const branches: ContextualBranch[] = [];
+	for (const group of args.groups) {
+		const numeric = group.map(readNumeric);
+		const numberIndex = numeric.findIndex(item => item.kind === "number");
+		const headroomValue = numeric[numberIndex];
+		const colorNode = group[numberIndex === 0 ? 1 : 0];
+		if (group.length > 2 || !colorNode) continue;
+		const resolved = resolve(colorNode);
+		const stop =
+			headroomValue?.kind === "number" && headroomValue.value >= 0
+				? headroomValue.value
+				: undefined;
+		branches.push({
+			label: stop === undefined ? colorNode.toString() : `${stop} EV`,
+			raw: colorNode.toString(),
+			resolved,
+		});
+		if (stop !== undefined && resolved) choices.set(stop, resolved);
+	}
+	if (headroom <= 0 || choices.size < 2 || choices.size !== args.groups.length)
+		return { branches };
+	const stops = [...choices.keys()].sort((a, b) => a - b);
+	const upper = stops.findIndex(stop => stop >= headroom);
+	if (upper === -1) return { branches, preview: choices.get(stops.at(-1)!) };
+	if (upper === 0 || stops[upper] === headroom)
+		return { branches, preview: choices.get(stops[upper]) };
+	const low = stops[upper - 1];
+	const high = stops[upper];
+	const fraction = (headroom - low) / (high - low);
+	const first = choices.get(low)!;
+	const second = choices.get(high)!;
+	const a = convertTo(first, "xyz-d65").coords;
+	const b = convertTo(second, "xyz-d65").coords;
+	const referenceWhiteNits = 203;
+	const epsilonNits = 0.001;
+	const xyz = a.map((channel, index) => {
+		const firstNits = channel * referenceWhiteNits + epsilonNits;
+		const secondNits = b[index] * referenceWhiteNits + epsilonNits;
+		return (
+			(firstNits ** (1 - fraction) * secondNits ** fraction - epsilonNits) /
+			referenceWhiteNits
+		);
+	});
+	if (!xyz.every(Number.isFinite)) return { branches };
+	const alpha =
+		(Number.isNaN(first.alpha) ? 0 : first.alpha) * (1 - fraction) +
+		(Number.isNaN(second.alpha) ? 0 : second.alpha) * fraction;
+	const preview = buildResolved({ cssSpace: "xyz-d65", channels: xyz, alpha });
+	// 插值结果仍属于 HDR 预览链路。
+	const linear = convertTo(preview, "rec2100-linear");
+	return {
+		branches,
+		preview: buildResolved({ cssSpace: "rec2100-linear", channels: linear.coords, alpha }),
+	};
+}
+
 /**
  * HDR 颜色在 sRGB 中的预览。
- * `reinhard` 使用 x / (1 + x) 对线性光做压缩, `clip` 直接裁剪, `none` 不处理。
+ * `reinhard` 在 0.75 以上用 Reinhard 曲线压缩高光, 为高光保留亮度区间。
  */
 export function toneMapForPreview(
 	resolved: ResolvedColor,
@@ -121,14 +181,19 @@ export function toneMapForPreview(
 	if (mode === "none") return resolved;
 	const [x, y, z] = resolved.xyzD50;
 	if (mode === "clip") {
+		if (x <= 1 && y <= 1 && z <= 1) return resolved;
 		return {
 			...resolved,
 			xyzD50: [Math.min(x, 1), Math.min(y, 1), Math.min(z, 1)],
 			hdrToneMapped: true,
 		};
 	}
-	const scale = y > 1 ? 1 / (1 + (y - 1)) : 1;
-	if (scale === 1) return resolved;
+	const knee = 0.75;
+	if (y <= knee) return resolved;
+	const remaining = 1 - knee;
+	const highlight = y - knee;
+	const outputY = knee + remaining * (highlight / (remaining + highlight));
+	const scale = outputY / y;
 	return { ...resolved, xyzD50: [x * scale, y * scale, z * scale], hdrToneMapped: true };
 }
 

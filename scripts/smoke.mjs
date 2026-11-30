@@ -294,10 +294,9 @@ const preview = computePreviewColor(hexMatch.resolved, "css", "reinhard");
 console.log(`     #ff8800 → ${preview.css} / 前景 ${preview.foregroundCss}`);
 check("预览色是安全的 rgba 形式", /^rgba\(\d+, \d+, \d+, [\d.]+\)$/.test(preview.css));
 check("背景模式有前景色", preview.foregroundCss.startsWith("rgba("));
-// 只有真正超出 sRGB 亮度范围的 HDR 值才会被色调映射并置标记;
-// rec2100-pq 0.5 的亮度低于 1, 因此不应被标记。
+// 中灰低于 Reinhard 曲线的高光起点, 应保留原亮度。
 const dimHdr = computePreviewColor(bySyntax.get("color-rec2100-pq").resolved, "css", "reinhard");
-check("未超范围的 HDR 值不虚报色调映射", dimHdr.hdrToneMapped === false);
+check("HDR 中灰不虚报色调映射", dimHdr.hdrToneMapped === false);
 const brightHdr = scanText("a { color: color(rec2100-pq 1 1 1); }", SCAN).matches[0];
 const brightPreview = computePreviewColor(brightHdr.resolved, "css", "reinhard");
 check("超范围 HDR 值被色调映射并置标记", brightPreview.hdrToneMapped === true);

@@ -20,9 +20,9 @@
 
 **变量定义按 glob 查找，不跟随 `@import`。** 样式表常由 JavaScript 打包工具合并，根本没有 CSS 层面的导入，顺着导入关系永远找不到定义文件。插件会为 `advanced.variables.lookupGlobs` 匹配到的每个文件建立索引，并用文件监视器保持更新。
 
-- `@import`、`@use` 和 `@forward` 仍会补充 glob 没有覆盖到的文件。
+- `@import`、`@use` 和 `@forward` 仍会补充 glob 没有覆盖到的文件。如果这类文件已关闭，移除最后一条指向它的导入后，它的定义也会从索引中移除。
 - `node_modules`、`dist`、`out`、`build`、`coverage`、`.git`、`.next`、`.nuxt` 和 `.svelte-kit` 始终跳过。
-- `advanced.variables.maxIndexedFiles` 限制索引的文件数。
+- 在多根工作区中，每个文件夹使用各自的 `advanced.variables.lookupGlobs` 和 `advanced.variables.maxIndexedFiles` 设置。
 - 已打开的文件直接读取编辑器内容，新定义不用保存就生效。
 - 刚启动时索引还在建立，来自其他文件的颜色可能稍晚一点出现。
 
@@ -49,8 +49,8 @@
 }
 ```
 
-- 找不到变量时使用回退值，例如 `var(--missing, 1 2 3)`。
-- 循环引用，或嵌套深度超过 `advanced.variables.maxResolveDepth`，都按没有定义处理。
+- 变量缺少可用定义或引用成环时会使用回退值。`var(--missing,)` 是合法的空回退。
+- 展开深度超过 `advanced.variables.maxResolveDepth`，或单个表达式超过长度或引用数上限时，代换会停止。
 - 变量不唯一时，每个候选值都会代回整个表达式，所以悬停显示的是 `rgb(148 163 184 / 0.4)`，而不是一串裸通道值。
 - `rgba($brand, 0.4)` 这样使用的预处理器变量不会整体解析，因为代入后得到的是 SCSS 或 Less 自己的 `rgba(color, alpha)` 重载，而不是 CSS 语法；里面的 `$brand` 仍有自己的色块。
 

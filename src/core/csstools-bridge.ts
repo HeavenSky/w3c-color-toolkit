@@ -19,6 +19,7 @@ import {
 } from "@csstools/css-color-parser";
 import {
 	isFunctionNode,
+	isSimpleBlockNode,
 	isTokenNode,
 	isWhiteSpaceOrCommentNode,
 	parseComponentValue,
@@ -35,17 +36,41 @@ import {
 	isTokenNumber,
 	isTokenPercentage,
 	tokenize,
+	tokenizer,
+	TokenType,
 	type CSSToken,
 } from "@csstools/css-tokenizer";
 
 import { buildResolved, isKnownCssSpace } from "./colorjs-bridge.js";
 import type { ResolvedColor, SpecLevel } from "./types.js";
 
-export { isFunctionNode, isTokenNode };
+export { isFunctionNode, isSimpleBlockNode, isTokenNode };
 export type { ComponentValue };
 
 export function tokenizeCss(css: string): CSSToken[] {
 	return tokenize({ css });
+}
+
+export function* scanTokens(css: string, lineComments: boolean): Generator<CSSToken> {
+	let base = 0;
+	let stream = tokenizer({ css });
+	while (!stream.endOfFile()) {
+		const token = stream.nextToken();
+		if (token[0] === "EOF-token") break;
+		const start = token[2] + base;
+		if (lineComments && token[0] === "delim-token" && css.startsWith("//", start)) {
+			const nextLine = /[\r\n\f]/g;
+			nextLine.lastIndex = start + 2;
+			const end = nextLine.exec(css)?.index ?? css.length;
+			yield [TokenType.Comment, css.slice(start, end), start, end - 1, undefined];
+			base = end;
+			stream = tokenizer({ css: css.slice(base) });
+			continue;
+		}
+		token[2] = start;
+		token[3] += base;
+		yield token;
+	}
 }
 
 export function parseSingleComponentValue(css: string): ComponentValue | undefined {
@@ -53,9 +78,11 @@ export function parseSingleComponentValue(css: string): ComponentValue | undefin
 	return value ?? undefined;
 }
 
-export function parseComponentValues(css: string): ComponentValue[] {
-	return parseListOfComponentValues(tokenizeCss(css));
+export function parseComponentValues(input: string | CSSToken[]): ComponentValue[] {
+	return parseListOfComponentValues(typeof input === "string" ? tokenizeCss(input) : input);
 }
+
+export type { CSSToken };
 
 /**
  * 节点在源码中的 `[start, endInclusive]`。
@@ -235,7 +262,7 @@ export function functionName(node: ComponentValue): string | undefined {
 	return raw.toLowerCase();
 }
 
-function isWhitespaceOrComment(node: ComponentValue): boolean {
+export function isWhitespaceOrComment(node: ComponentValue): boolean {
 	return isWhiteSpaceOrCommentNode(node);
 }
 

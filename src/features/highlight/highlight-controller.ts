@@ -12,6 +12,8 @@ import * as vscode from "vscode";
 import type { RuntimeConfiguration } from "../../configuration/load.js";
 import type { DocumentIndexManager } from "../../index/document-index-manager.js";
 import { isDocumentHidden } from "../../configuration/disable-gate.js";
+import { black, white } from "../../core/contrast.js";
+import { parseColorText } from "../../core/parser.js";
 import { resolveHighlightSyntaxes } from "../fields/registry.js";
 
 import { DecorationManager, type DecorationKey } from "./decoration-manager.js";
@@ -37,19 +39,21 @@ export class HighlightController implements vscode.Disposable {
 	}
 
 	renderVisible(): void {
-		for (const editor of vscode.window.visibleTextEditors) {
-			this.render(editor);
+		const editors = vscode.window.visibleTextEditors;
+		for (const editor of editors) {
+			void this.render(editor);
 		}
+		this.decorations.retainVisible(editors);
 	}
 
 	renderDocument(document: vscode.TextDocument): void {
 		for (const editor of vscode.window.visibleTextEditors) {
 			if (editor.document.uri.toString() !== document.uri.toString()) continue;
-			this.render(editor);
+			void this.render(editor);
 		}
 	}
 
-	private render(editor: vscode.TextEditor): void {
+	private async render(editor: vscode.TextEditor): Promise<void> {
 		const document = editor.document;
 		const config = this.getConfig(document);
 
@@ -58,13 +62,21 @@ export class HighlightController implements vscode.Disposable {
 			return;
 		}
 
-		const snapshot = this.manager.ensure(document);
+		const snapshot = await this.manager.ensure(document);
+		if (editor.document !== document || !vscode.window.visibleTextEditors.includes(editor))
+			return;
 		if (!snapshot) {
-			this.decorations.clear(editor);
 			return;
 		}
+		if (
+			snapshot.documentVersion !== document.version ||
+			this.manager.indexOf(document)?.current !== snapshot
+		)
+			return;
 
 		const groups = new Map<string, { key: DecorationKey; ranges: vscode.Range[] }>();
+		const backdrop =
+			config.markerType === "background" ? editorBackdrop(document, config) : undefined;
 		const seenRanges = new Set<string>();
 		// 每次渲染构造一次: 字段表只有几十项, 比缓存失效逻辑更简单可靠。
 		const syntaxes = resolveHighlightSyntaxes(
@@ -86,7 +98,8 @@ export class HighlightController implements vscode.Disposable {
 			const preview = computePreviewColor(
 				resolved,
 				config.gamutMapping,
-				config.hdrToneMapping
+				config.hdrToneMapping,
+				backdrop
 			);
 			const key: DecorationKey = {
 				cssColor: preview.css,
@@ -121,4 +134,22 @@ export class HighlightController implements vscode.Disposable {
 		this.disposables.length = 0;
 		this.decorations.dispose();
 	}
+}
+
+function editorBackdrop(document: vscode.TextDocument, config: RuntimeConfiguration) {
+	const workbench = vscode.workspace.getConfiguration("workbench", document);
+	const colors = workbench.get<Record<string, unknown>>("colorCustomizations", {});
+	const theme = workbench.get<string>("colorTheme");
+	const themeColors = theme ? colors[`[${theme}]`] : undefined;
+	const themed =
+		themeColors && typeof themeColors === "object"
+			? (themeColors as Record<string, unknown>)["editor.background"]
+			: undefined;
+	const raw = themed ?? colors["editor.background"];
+	const custom = typeof raw === "string" ? parseColorText(raw, config)?.resolved : undefined;
+	if (custom?.alpha === 1) return custom;
+	const kind = vscode.window.activeColorTheme.kind;
+	return kind === vscode.ColorThemeKind.Dark || kind === vscode.ColorThemeKind.HighContrast
+		? black()
+		: white();
 }

@@ -126,12 +126,9 @@ export function classifyCustomColorProfile(
 export function classifyHdrHeadroom(
 	raw: string,
 	branches: ContextualBranch[],
-	options: ContextualPreviewOptions
+	preview: ResolvedColor | undefined
 ): ContextualColor {
-	const assumed =
-		options.hdrAssumedHeadroom > 0 && branches.length > 0 && branches[0].resolved
-			? { context: "hdr-headroom" as AssumedContext, resolved: branches[0].resolved }
-			: undefined;
+	const assumed = preview ? { context: "hdr-headroom" as const, resolved: preview } : undefined;
 	return { reason: "hdr-headroom", dependsOn: raw, branches, assumed };
 }
 

@@ -40,7 +40,7 @@ import {
 	parseTargetContrast,
 	selectContrastColor,
 } from "./experimental-color6.js";
-import { isHdrSourceSpace, parseHdrFunction } from "./experimental-hdr.js";
+import { hdrHeadroomPreview, isHdrSourceSpace, parseHdrFunction } from "./experimental-hdr.js";
 import {
 	isCustomColorSpace,
 	isExperimentalFunction,
@@ -57,6 +57,25 @@ import type {
 } from "./types.js";
 import { createDiagnostic } from "./types.js";
 
+const BLEND_MODES = new Set([
+	"normal",
+	"multiply",
+	"screen",
+	"overlay",
+	"darken",
+	"lighten",
+	"color-dodge",
+	"color-burn",
+	"hard-light",
+	"soft-light",
+	"difference",
+	"exclusion",
+	"hue",
+	"saturation",
+	"color",
+	"luminosity",
+]);
+
 export interface ParseOptions extends ContextualPreviewOptions {
 	readonly cssColor6: boolean;
 	readonly cssColorHdr: boolean;
@@ -64,6 +83,7 @@ export interface ParseOptions extends ContextualPreviewOptions {
 	readonly hexAlphaOrder?: "rgba" | "argb";
 	/** `@color-profile` 名称 → fallback 颜色, 由 adapters 收集。 */
 	readonly colorProfileFallbacks?: ReadonlyMap<string, ResolvedColor>;
+	readonly resolveColorProfile?: (name: string) => ResolvedColor | undefined;
 }
 
 export interface ParsedColor {
@@ -175,7 +195,9 @@ function parseColorFunctionExtensions(
 	if (!spaceIdent) return undefined;
 
 	if (isCustomColorSpace(spaceIdent)) {
-		const fallback = options.colorProfileFallbacks?.get(spaceIdent);
+		const fallback = options.resolveColorProfile
+			? options.resolveColorProfile(spaceIdent)
+			: options.colorProfileFallbacks?.get(spaceIdent);
 		const contextual = classifyCustomColorProfile(spaceIdent, fallback);
 		if (fallback) {
 			return {
@@ -241,7 +263,7 @@ function parseColorFunctionExtensions(
 		const resolved = buildResolved({
 			cssSpace: spaceIdent.toLowerCase(),
 			channels: channels as number[],
-			alpha: Number.isNaN(alpha) ? 0 : alpha,
+			alpha,
 		});
 		return resolvedResult(`color-${spaceIdent.toLowerCase()}`, resolved, "color-hdr-1", true);
 	}
@@ -273,15 +295,29 @@ function parseColor6(node: ComponentValue, options: ParseOptions): ParsedColor |
 		}
 		const args = splitFunctionArguments(node);
 		const layers: ResolvedColor[] = [];
-		let blendMode: string | undefined;
-		for (const group of flattenItems(args.groups)) {
-			const ident = readIdent(group);
-			if (ident && !lookupNamedColor(ident) && ident.toLowerCase() !== "transparent") {
-				blendMode = ident;
-				continue;
-			}
+		const leading = readIdent(args.groups[0])?.toLowerCase();
+		const blendMode = leading && BLEND_MODES.has(leading) ? leading : undefined;
+		const groups = blendMode ? args.groups.slice(1) : args.groups;
+		let dependency: ContextualColor | undefined;
+		for (const group of groups) {
 			const parsed = parseGroup(group, options);
-			if (parsed?.resolved) layers.push(parsed.resolved);
+			if (parsed?.contextual) dependency ??= parsed.contextual;
+			else if (parsed?.resolved) layers.push(parsed.resolved);
+			else {
+				return invalid(
+					"color-layers",
+					[createDiagnostic("parse-failed", "error", "diagnostic.colorLayersEmpty")],
+					"color-6"
+				);
+			}
+		}
+		if (dependency) {
+			return contextualResult(
+				"color-layers",
+				{ reason: dependency.reason, dependsOn: dependency.dependsOn, branches: [] },
+				"color-6",
+				true
+			);
 		}
 		const composed = compositeLayers(layers, blendMode);
 		if (!composed) {
@@ -494,7 +530,12 @@ export function parseComponentValueColor(node: ComponentValue, options: ParseOpt
 		const hdr = options.cssColorHdr ? parseHdrFunction(node) : undefined;
 		if (hdr) {
 			if (hdr.headroomDependent) {
-				const contextual = classifyHdrHeadroom(node.toString(), [], options);
+				const { branches, preview } = hdrHeadroomPreview(
+					node,
+					options.hdrAssumedHeadroom,
+					branch => parseComponentValueColor(branch, options).resolved
+				);
+				const contextual = classifyHdrHeadroom(node.toString(), branches, preview);
 				return contextualResult(
 					hdr.syntax,
 					contextual,

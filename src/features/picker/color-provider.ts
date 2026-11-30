@@ -17,9 +17,7 @@
  *
  * 由此得到 `dedupe` 模式 (默认): 只在内置提供器也会给颜色的语言里做一次探测, 按 range
  * 补空缺; 其他语言直接全量上报 (那里唯一可能重叠的是内置默认提供器, 而它会因为我们
- * 返回了数组而自动让位)。本扩展同时把 `editor.defaultColorDecorators` 的默认值改为
- * `never` (`contributes.configurationDefaults`), 让探测结果只可能来自真正的扩展提供器
- * —— 此时 `dedupe` 是精确的。
+ * 返回了数组而自动让位)。仅为启用了本扩展色块的文档注册提供器, 保留其他文档的宿主回退。
  *
  * 哪些语言要探测由 `builtInColorLanguages` 在运行时算出, 不是一份常量: HTML 与 JSON
  * 两个语言服务都会把其他扩展通过参与者贡献点挂进来的语言一并接管 (见 swatch-plan.ts)。
@@ -27,8 +25,6 @@
  * `advanced.colorPicker.dedupeLanguages` 手动把语言加进来。
  *
  * 其他约束:
- * - 任何"没有可上报颜色"的分支必须返回 `undefined` 而不是 `[]`,
- *   否则空数组会让内置默认提供器整体让位, 反而把别人的色块也弄没;
  * - contextual 与只读语法不提供候选写法, 取色器因此不会把 `light-dark()`、
  *   `color-mix()` 这类表达式压成字面值。
  */
@@ -45,6 +41,7 @@ import {
 	isUnchangedPick,
 	unchangedPresentationTexts,
 } from "../convert/presentations.js";
+import { writableMatchCheck } from "../convert/writable-match.js";
 import { resolveHighlightSyntaxes, targetForSyntax } from "../fields/registry.js";
 import { previewSrgb, previewSource } from "../highlight/preview-color.js";
 
@@ -87,20 +84,22 @@ function serializerOptionsOf(config: RuntimeConfiguration): SerializerOptions {
 
 export class ColorSwatchProvider implements vscode.DocumentColorProvider, vscode.Disposable {
 	/**
-	 * 正在探测的文档 uri; 嵌套回到本提供器时返回 undefined, 只让其他提供器应答。
+	 * 正在探测的文档; 嵌套回到本提供器时返回 undefined, 只让其他提供器应答。
 	 *
 	 * 按文档隔离而不是用一个实例级布尔: `provideDocumentColors` 是异步的, 多个可见编辑器
 	 * 会并发进来。用单个布尔时, 文档 A 的探测在 `finally` 里把标志置回 false, 而文档 B 的
 	 * 探测可能仍在 await 中 —— 此时本提供器不再被屏蔽, 会把自己的 range 也算进 B 的
 	 * `covered`, 于是 B 的色块被自己顶掉。
 	 */
-	private readonly probing = new Set<string>();
-	/** 探测结果按 uri 缓存, 每个 uri 一条并携带文档版本; 避免每次按键都多一次跨进程往返。 */
-	private readonly probeCache = new Map<string, ProbeEntry>();
+	private readonly probing = new Set<vscode.TextDocument>();
+	private readonly probeCache = new Map<vscode.TextDocument, ProbeEntry>();
+	private readonly registrations = new Map<vscode.TextDocument, vscode.Disposable>();
+	private probeGeneration = 0;
 	/** 语言 id → 内置提供器扩展 id; 装扩展会改变它, 因此按 `extensions.onDidChange` 失效。 */
 	private builtInLanguageCache: ReadonlyMap<string, string> | undefined;
 	private readonly extensionsChanged = vscode.extensions.onDidChange(() => {
 		this.builtInLanguageCache = undefined;
+		this.invalidateProbes();
 	});
 
 	constructor(
@@ -111,20 +110,68 @@ export class ColorSwatchProvider implements vscode.DocumentColorProvider, vscode
 
 	dispose(): void {
 		this.extensionsChanged.dispose();
+		for (const registration of this.registrations.values()) registration.dispose();
+		this.registrations.clear();
+		this.invalidateProbes();
+	}
+
+	invalidateProbes(refreshRegistrations = false): void {
+		this.probeGeneration += 1;
+		this.probeCache.clear();
+		if (refreshRegistrations) {
+			for (const document of Array.from(this.registrations.keys())) {
+				this.forget(document);
+				this.syncDocument(document);
+			}
+		}
+	}
+
+	forget(document: vscode.TextDocument): void {
+		this.registrations.get(document)?.dispose();
+		this.registrations.delete(document);
+		this.probeCache.delete(document);
+	}
+
+	syncDocument(document: vscode.TextDocument): void {
+		const config = this.getConfig(document);
+		if (
+			document.isClosed ||
+			isDocumentHidden(document, config) ||
+			config.colorPickerMode === "off"
+		) {
+			this.forget(document);
+			return;
+		}
+		if (this.registrations.has(document)) return;
+		const pattern = document.uri.fsPath
+			.replaceAll("\\", "/")
+			.replace(/[?*[\]{}]/g, character => `[${character}]`);
+		if (!pattern) return;
+		const selector = { scheme: document.uri.scheme, language: document.languageId, pattern };
+		this.registrations.set(document, vscode.languages.registerColorProvider(selector, this));
 	}
 
 	async provideDocumentColors(
-		document: vscode.TextDocument
+		document: vscode.TextDocument,
+		token?: vscode.CancellationToken
 	): Promise<vscode.ColorInformation[] | undefined> {
 		// 探测触发的嵌套调用: 让位, 且必须返回 undefined (空数组会顶掉默认提供器)。
-		if (this.probing.has(document.uri.toString())) return undefined;
+		if (this.probing.has(document) || token?.isCancellationRequested) return undefined;
 
 		const config = this.getConfig(document);
 		if (isDocumentHidden(document, config) || config.colorPickerMode === "off")
 			return undefined;
 
-		const snapshot = this.manager.ensure(document);
-		if (!snapshot) return undefined;
+		const version = document.version;
+		const generation = this.probeGeneration;
+		const snapshot = await this.manager.ensure(document);
+		const current = () =>
+			!document.isClosed &&
+			!token?.isCancellationRequested &&
+			document.version === version &&
+			generation === this.probeGeneration &&
+			snapshot === this.manager.indexOf(document)?.current;
+		if (!snapshot || !current() || this.probing.has(document)) return undefined;
 
 		const target =
 			config.colorPickerMode === "dedupe"
@@ -147,7 +194,10 @@ export class ColorSwatchProvider implements vscode.DocumentColorProvider, vscode
 			);
 		}
 
-		const covered = target ? await this.probeOtherProviders(document, target) : undefined;
+		const covered = target
+			? await this.probeOtherProviders(document, target, version, current)
+			: undefined;
+		if (!current()) return undefined;
 
 		const syntaxes = resolveHighlightSyntaxes(
 			config.fields,
@@ -197,10 +247,13 @@ export class ColorSwatchProvider implements vscode.DocumentColorProvider, vscode
 		context: { readonly document: vscode.TextDocument; readonly range: vscode.Range }
 	): vscode.ColorPresentation[] | undefined {
 		const config = this.getConfig(context.document);
-		if (!config.enabled || config.colorPickerMode === "off") return undefined;
+		if (isDocumentHidden(context.document, config) || config.colorPickerMode === "off")
+			return undefined;
 
 		const original = this.matchAt(context.document, context.range);
 		if (!original) return undefined;
+		if (!writableMatchCheck(context.document.getText(), context.document.languageId)(original))
+			return [];
 
 		// contextual, 变量引用与只读语法只看不改: 取色器一旦写回就会把整个表达式压成字面值,
 		// 与"contextual 不允许转换"的既有策略一致。需要改色请用"转换颜色"命令。
@@ -214,8 +267,6 @@ export class ColorSwatchProvider implements vscode.DocumentColorProvider, vscode
 		const document = context.document;
 		if (
 			source &&
-			original.range.start === document.offsetAt(context.range.start) &&
-			original.range.end === document.offsetAt(context.range.end) &&
 			isUnchangedPick(color, previewSrgb(source, config.gamutMapping, config.hdrToneMapping))
 		) {
 			const texts = unchangedPresentationTexts(
@@ -241,20 +292,21 @@ export class ColorSwatchProvider implements vscode.DocumentColorProvider, vscode
 	 * 问一次"其他提供器覆盖了哪些 range"。
 	 *
 	 * 命令会走完整的提供器链, 因此必须用 `probing` 屏蔽自己;
-	 * 结果按 uri 缓存并携带文档版本, 同一版本内的重复调用零成本。
+	 * 结果按文档实例和版本缓存。
 	 *
 	 * 缓存写入发生在清除 `probing` 标记**之前**: 反过来会留下一个"标记已清除但缓存还没落"
 	 * 的窗口, 期间进来的调用会重新触发一次跨进程探测。
 	 */
 	private async probeOtherProviders(
 		document: vscode.TextDocument,
-		target: ProbeTarget
+		target: ProbeTarget,
+		version: number,
+		isCurrent: () => boolean
 	): Promise<ReadonlySet<string> | undefined> {
-		const uri = document.uri.toString();
-		const cached = readProbeCache(this.probeCache, uri, document.version);
+		const cached = readProbeCache(this.probeCache, document, version);
 		if (cached) return cached;
 
-		this.probing.add(uri);
+		this.probing.add(document);
 		try {
 			let colors: vscode.ColorInformation[] | undefined;
 			try {
@@ -270,7 +322,7 @@ export class ColorSwatchProvider implements vscode.DocumentColorProvider, vscode
 				);
 				colors = undefined;
 			}
-			if (!colors) return undefined;
+			if (!colors || !isCurrent()) return undefined;
 
 			const text = document.getText();
 			const covered = new Set<string>();
@@ -287,11 +339,11 @@ export class ColorSwatchProvider implements vscode.DocumentColorProvider, vscode
 			const ready =
 				target.kind === "built-in" && builtInColorProviderReady(target.extensionId);
 			if (shouldCacheProbe(covered.size, ready)) {
-				writeProbeCache(this.probeCache, uri, { version: document.version, covered });
+				writeProbeCache(this.probeCache, document, { version, covered });
 			}
 			return covered;
 		} finally {
-			this.probing.delete(uri);
+			this.probing.delete(document);
 		}
 	}
 
@@ -311,8 +363,12 @@ export class ColorSwatchProvider implements vscode.DocumentColorProvider, vscode
 	/** 取回该 range 对应的 match, 用于判断原格式与解析状态。 */
 	private matchAt(document: vscode.TextDocument, range: vscode.Range) {
 		const index = this.manager.indexOf(document);
-		if (!index?.current) return undefined;
-		return index.findAtOffset(document.offsetAt(range.start));
+		if (!index?.isFreshFor(document.version)) return undefined;
+		const start = document.offsetAt(range.start);
+		const end = document.offsetAt(range.end);
+		return index
+			.findInRange(start, end)
+			.find(match => match.range.start === start && match.range.end === end);
 	}
 }
 

@@ -58,6 +58,23 @@ function assertRawMatchesRange(text: string, matches: readonly ColorMatch[]): vo
 }
 
 describe("范围精度", () => {
+	it("超大渐变的处理预算不会挡住后续的普通颜色", () => {
+		const stops = Array(1500).fill("red 50%").join(", ");
+		const text = `a { color: #123456; background: linear-gradient(${stops}); border-color: blue; }`;
+		const result = scanText(text, BASE);
+		expect(result.truncated).toBe(true);
+		expect(result.matches.map(match => match.raw)).toEqual(["#123456", "blue"]);
+	});
+	it("按语言配置控制行注释并保留下一行和字符串的原始坐标", () => {
+		const text = 'a { // "red\ncolor: blue; content: "https://example.test #fff"; }';
+		const hidden = scan(text, { lineComments: true, scanComments: false });
+		expect(hidden.map(match => match.raw)).toEqual(["blue", "#fff"]);
+		const visible = scan(text, { lineComments: true, scanComments: true });
+		expect(visible.map(match => match.raw)).toEqual(["blue", "#fff"]);
+		const uncommented = scan("a { // red\ncolor: blue; }", { lineComments: true });
+		expect(uncommented.map(match => match.raw)).toEqual(["red", "blue"]);
+		assertRawMatchesRange(text, visible);
+	});
 	it("单个颜色的 range 精确覆盖表达式", () => {
 		const text = "a { color: #ff8800; }";
 		const matches = scan(text);

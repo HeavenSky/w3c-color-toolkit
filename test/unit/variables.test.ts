@@ -26,6 +26,33 @@ import { DEFAULT_PARSE_OPTIONS } from "./helpers.js";
 
 const URI = "file:///w/a.css";
 
+it("var 参数须完整, 空回退有效, 循环从外层回退", () => {
+	const resolve: ResolveVariable = name =>
+		name === "--a"
+			? { kind: "resolved", rawValue: "var(--b)" }
+			: name === "--b"
+				? { kind: "resolved", rawValue: "var(--a, blue)" }
+				: { kind: "unresolved" };
+	expect(substituteVariables("var(--a extra, green)", resolve, 0).text).toBeUndefined();
+	expect(substituteVariables("red var(--missing,)", resolve, 0).text).toBe("red ");
+	expect(substituteVariables("var(--a, green)", resolve, 0).text).toBe("green");
+});
+
+it("代换限制总字符量, 保留有效的上下文与假设预览", () => {
+	const large: ResolveVariable = () => ({ kind: "resolved", rawValue: "x".repeat(33 * 1024) });
+	expect(substituteVariables("var(--large)", large, 0).text).toBeUndefined();
+	const color = scanText("a { color: var(--theme); }", {
+		...BASE,
+		contextualPreview: "dark",
+		resolveVariable: () => ({ kind: "resolved", rawValue: "light-dark(white, black)" }),
+	}).matches[0];
+	expect(color).toMatchObject({
+		resolution: "contextual",
+		resolvedVia: { variable: "--theme" },
+		contextual: { assumed: { context: "dark" } },
+	});
+});
+
 const BASE: ScanOptions = {
 	...DEFAULT_PARSE_OPTIONS,
 	matchWords: "css-like",

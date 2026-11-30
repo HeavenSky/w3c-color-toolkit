@@ -39,6 +39,8 @@ vi.mock("vscode", () => ({
 import type { RuntimeConfiguration } from "../../src/configuration/load.js";
 import type { ColorMatch } from "../../src/core/types.js";
 import { ColorHoverProvider } from "../../src/features/info/hover-provider.js";
+import { DocumentColorIndex } from "../../src/index/document-color-index.js";
+import { scanOptionsFor } from "../../src/index/document-index-manager.js";
 import { RUNTIME_STRINGS } from "../../src/l10n/runtime-strings.js";
 
 type RenderHover = (typeof import("../../src/features/info/info-renderer.js"))["renderHover"];
@@ -173,45 +175,44 @@ describe("Hover 的索引新鲜度", () => {
 		} as unknown as import("vscode").TextDocument;
 	}
 
-	it("索引过期时不返回旧命中, 按当前文本重新解析", async () => {
-		// 回归: 合并刷新窗口内, 过期索引的旧 offset 命中此前被直接返回。
-		const staleMatch: ColorMatch = {
-			raw: "red",
-			range: { start: 0, end: 3 },
-			syntax: "named-color",
-			experimental: false,
-			resolution: "resolved",
-			diagnostics: [],
-		};
-		const manager = {
-			indexOf: () => ({
-				current: true,
-				isFreshFor: (version: number) => version === 1,
-				findAtOffset: () => staleMatch,
-			}),
+	function indexManager(index: DocumentColorIndex) {
+		return {
+			indexOf: () => index,
+			ensure: async (document: import("vscode").TextDocument) =>
+				index.ensure(
+					document.getText(),
+					{
+						documentVersion: document.version,
+						configDigest: "",
+						variableContextVersion: 1,
+					},
+					scanOptionsFor({ ...PROVIDER_CONFIG, variablesResolve: true }, "css", {
+						resolveVariable: () => ({ kind: "resolved", rawValue: "18 52 86" }),
+					})
+				),
 		} as unknown as import("../../src/index/document-index-manager.js").DocumentIndexManager;
-		const provider = new ColorHoverProvider(manager, () => PROVIDER_CONFIG);
+	}
 
-		const hover = provider.provideHover(documentStub("#ff8800", 2), {
+	it("索引过期时使用当前完整快照, 保留跨行变量上下文", async () => {
+		const index = new DocumentColorIndex();
+		const manager = indexManager(index);
+		await manager.ensure(documentStub("red", 1));
+		const provider = new ColorHoverProvider(manager, () => PROVIDER_CONFIG);
+		const text = "rgb(\nvar(--channels) / 0.5\n)";
+		const hover = await provider.provideHover(documentStub(text, 2), {
 			line: 0,
 			character: 2,
 		} as unknown as import("vscode").Position);
 		expect(hover).toBeDefined();
 		const rendered = (hover as unknown as { contents: { value: string } }).contents.value;
-		expect(rendered).toContain("#ff8800");
+		expect(rendered).toContain(text);
 		expect(rendered).not.toContain("`red`");
 	});
 
-	it("索引新鲜且没有命中时不给 Hover", () => {
-		const manager = {
-			indexOf: () => ({
-				current: true,
-				isFreshFor: () => true,
-				findAtOffset: () => undefined,
-			}),
-		} as unknown as import("../../src/index/document-index-manager.js").DocumentIndexManager;
+	it("索引新鲜且没有命中时不给 Hover", async () => {
+		const manager = indexManager(new DocumentColorIndex());
 		const provider = new ColorHoverProvider(manager, () => PROVIDER_CONFIG);
-		const hover = provider.provideHover(documentStub("color: revert", 2), {
+		const hover = await provider.provideHover(documentStub("color: revert", 2), {
 			line: 0,
 			character: 5,
 		} as unknown as import("vscode").Position);

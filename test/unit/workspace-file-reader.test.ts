@@ -2,17 +2,70 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("vscode", () => ({
-	workspace: { getWorkspaceFolder: vi.fn(), createFileSystemWatcher: vi.fn() },
+	FileType: { File: 1, Directory: 2, SymbolicLink: 64 },
+	Uri: {
+		parse: (uri: string) => uriAt(new URL(uri).pathname, new URL(uri).protocol.slice(0, -1)),
+	},
+	workspace: {
+		isTrusted: true,
+		getWorkspaceFolder: vi.fn(),
+		createFileSystemWatcher: vi.fn(),
+		fs: { stat: vi.fn(), readFile: vi.fn() },
+	},
 }));
 
 import * as vscode from "vscode";
 
-import { createStyleFileSource } from "../../src/adapters/workspace-file-reader.js";
+import {
+	createStyleFileSource,
+	createWorkspaceFileReader,
+} from "../../src/adapters/workspace-file-reader.js";
 import type { StyleFileEvent } from "../../src/adapters/types.js";
 
-function uriAt(path: string): vscode.Uri {
-	return { path, toString: () => `file://${path}` } as vscode.Uri;
+function uriAt(path: string, scheme = "file"): vscode.Uri {
+	return {
+		path,
+		scheme,
+		toString: () => `${scheme}://${path}`,
+		with: (change: { path: string }) => uriAt(change.path, scheme),
+	} as vscode.Uri;
 }
+
+it("提供器读取前核对大小和目录链, 排除目录复用同一资格判定", async () => {
+	const target = uriAt("/work/src/theme.css", "test");
+	vi.mocked(vscode.workspace.getWorkspaceFolder).mockReturnValue({
+		uri: uriAt("/work", "test"),
+		name: "work",
+		index: 0,
+	});
+	const stat = vi.mocked(vscode.workspace.fs.stat);
+	const read = vi.mocked(vscode.workspace.fs.readFile);
+	read.mockReset().mockResolvedValue(new TextEncoder().encode("red"));
+	const reader = createWorkspaceFileReader();
+	stat.mockResolvedValue({ type: vscode.FileType.File, size: 100, mtime: 0, ctime: 0 });
+	expect(await reader.read(target.toString(), 10)).toBeUndefined();
+	expect(read).not.toHaveBeenCalled();
+
+	stat.mockImplementation(async uri => ({
+		type: uri.path.endsWith(".css")
+			? vscode.FileType.File
+			: vscode.FileType.Directory | vscode.FileType.SymbolicLink,
+		size: 3,
+		mtime: 0,
+		ctime: 0,
+	}));
+	expect(await reader.read(target.toString(), 10)).toBeUndefined();
+	expect(read).not.toHaveBeenCalled();
+
+	stat.mockImplementation(async uri => ({
+		type: uri.path.endsWith(".css") ? vscode.FileType.File : vscode.FileType.Directory,
+		size: 3,
+		mtime: 0,
+		ctime: 0,
+	}));
+	expect(await reader.read(target.toString(), 10)).toBe("red");
+	expect(createStyleFileSource().isEligible?.("test:///work/node_modules/theme.css")).toBe(false);
+});
 
 describe("watcher 的目录排除", () => {
 	let emitCreate: (uri: vscode.Uri) => void;
