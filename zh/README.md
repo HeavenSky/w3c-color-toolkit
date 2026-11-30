@@ -46,6 +46,8 @@ Color Highlight、Color Info 和 Change Color Format 三个插件分头做的事
 
 ## 预览 var()、$ 与 @ 背后的设计变量
 
+变量查找也覆盖缩进 Sass 文件，预览以工作区的变量定义为准。
+
 只要工作区里的定义唯一，`var(--brand)`、`$brand` 和 `@brand` 就会解析成它们代表的颜色，Tailwind 风格的通道变量 `rgb(var(--channels) / 0.4)` 也一样。一个变量有多处定义时（例如每个主题各一份），悬停会列出全部候选值，而不是去猜。详见[解析变量](./docs/variables.md)。
 
 ![悬停列出 var(--surface) 在 :root 与深色模式下的两个候选值](../media/screenshots/variables.png)

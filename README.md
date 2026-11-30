@@ -44,6 +44,8 @@ _Convert Color_ rewrites the value in place and _Copy Color As_ puts it on the c
 
 ## Preview design tokens behind var(), $ and @
 
+Variable lookups also cover indented Sass files, with previews based on the definitions in the workspace.
+
 `var(--brand)`, `$brand` and `@brand` resolve to the color they stand for when the workspace defines them unambiguously, including Tailwind-style channel tokens such as `rgb(var(--channels) / 0.4)`. When a token has several definitions, for example one per theme, the hover lists every candidate instead of guessing. See [Resolve variables](./docs/variables.md).
 
 ![Hover listing the :root and dark-scheme candidates of var(--surface)](./media/screenshots/variables.png)

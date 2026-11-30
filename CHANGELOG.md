@@ -4,15 +4,13 @@
 
 Notable changes to W3C Color Toolkit.
 
-## v0.0.11 2026-11-08 Consistent configuration defaults
-
-### Changed
-
-- Docs: the `advanced` reference table in the setting description and the configuration pages list each option's possible values only. Defaults live in one place — the Settings UI and the marketplace's Feature Contributions tab — so they can no longer drift from the values the extension actually uses.
+## v0.0.11 2026-11-30 Indented Sass and safer color edits
 
 ### Fixed
 
-- `w3cColorToolkit.advanced` now declares its complete built-in defaults in the manifest. The Settings UI used to show an empty object as the default while 34 built-in options were active, and resetting the setting wrote that empty object back.
+- Variable resolution and previews handle indented Sass files and keep workspace indexes current more reliably.
+- Color edits check that the target still matches before writing a replacement.
+- Resetting advanced settings restores the complete built-in defaults shown in the Settings UI.
 
 ## v0.0.10 2026-11-05 Reliable color conversion and variable updates
 
