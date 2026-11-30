@@ -80,6 +80,71 @@ describe("注释", () => {
 });
 
 describe("方言", () => {
+	it("缩进 Sass 保留原文、嵌套范围及赋值标志", () => {
+		const text = [
+			"\ufeff$brand: #123456",
+			"// 注释 🧪",
+			"  $hidden: pink",
+			".panel",
+			"\t$brand: /* value */ #abcdef !default",
+			"\t$shared: #abc !default !global",
+			"\t$local: red",
+			"\t.child",
+			"\t\tcolor: rgb(",
+			"\t\t\t10 20 30 / 50%",
+			"\t\t)",
+			".other",
+			"\tcolor: $brand",
+		].join("\r\n");
+		const facts = readStylesheet(doc(text, "sass"));
+		expect(facts.failed).toBe(false);
+		expect(facts.declarations.map(item => item.prop)).toEqual([
+			"$brand",
+			"$brand",
+			"$shared",
+			"$local",
+			"color",
+			"color",
+		]);
+		expect(facts.declarations[0]).toMatchObject({ value: "#123456", offset: 1 });
+		const local = facts.declarations[1];
+		expect(local).toMatchObject({
+			value: "#abcdef",
+			defaultAssignment: true,
+			offset: text.indexOf("$brand: /*"),
+			scope: { start: text.indexOf(".panel"), end: text.indexOf(".other") },
+		});
+		expect(text.slice(local.valueRange?.start, local.valueRange?.end)).toBe("#abcdef");
+		expect(facts.declarations[2]).toMatchObject({
+			prop: "$shared",
+			defaultAssignment: true,
+			scope: undefined,
+		});
+		expect(ancestorChain(facts.declarations[3].ancestors)).toEqual([".panel"]);
+		expect(ancestorChain(facts.declarations[4].ancestors)).toEqual([".panel", ".child"]);
+		expect(facts.declarations[4].value).toBe("rgb(\r\n\t\t\t10 20 30 / 50%\r\n\t\t)");
+	});
+
+	it("缩进 Sass 保留条件规则和 CSS 自定义属性, 忽略未完成的声明", () => {
+		const text = [
+			"@media (prefers-color-scheme: dark)",
+			"  :root /* note */",
+			"    --accent: oklch(0.7 /* mid */ 0.12 270) // note",
+			".broken",
+			"  $incomplete: rgb(",
+			"  $later: #123456",
+		].join("\n");
+		const { definitions } = collectStylesheet(doc(text, "sass"));
+		expect(definitions.map(item => item.name)).toEqual(["--accent", "$later"]);
+		expect(definitions[0]).toMatchObject({
+			selector: ":root",
+			conditional: true,
+			isRoot: false,
+		});
+		expect(definitions[0].rawValue).not.toContain("/*");
+		expect(definitions[0].rawValue).not.toContain("//");
+	});
+
 	it("SCSS 的 $ 变量与 !default 标志", () => {
 		const facts = readStylesheet(
 			doc("$brand: #ff8800 !default;\n.x { color: $brand }", "scss")
@@ -114,6 +179,24 @@ describe("方言", () => {
 });
 
 describe("导入与降级", () => {
+	it("缩进 Sass 只收集静态导入路径, 跳过注释块和参数字符串", () => {
+		const text = [
+			'@use "tokens" with ($text: "value")',
+			'@forward "palette" show $accent',
+			'@import "one.scss", "two.sass" // "comment"',
+			'@import url("remote.css")',
+			'@import "tokens-#{$theme}"',
+			"// comment",
+			'  @use "hidden"',
+			"/* note",
+			'  @import "also-hidden"',
+			"$accent: red",
+		].join("\n");
+		const facts = readStylesheet(doc(text, "sass"));
+		expect(facts.imports).toEqual(["tokens", "palette", "one.scss", "two.sass"]);
+		expect(facts.declarations.map(item => item.prop)).toEqual(["$accent"]);
+	});
+
 	it("收集 @import / @use / @forward 的 specifier", () => {
 		const facts = readStylesheet(doc('@import "a", "b";\n@use "c";\n@forward "d";'));
 		expect(facts.imports).toEqual(["a", "b", "c", "d"]);

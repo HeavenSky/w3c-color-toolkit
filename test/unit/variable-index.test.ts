@@ -60,6 +60,42 @@ function memorySource(files: Record<string, string>): MemorySource {
 const OPTIONS: VariableIndexOptions = { lookupGlobs: GLOBS, maxIndexedFiles: 100 };
 
 describe("发现范围", () => {
+	it("缩进 Sass 导入的变量进入索引, 按源码位置寻找当前作用域", async () => {
+		const main = "file:///w/main.sass";
+		const palette = "file:///w/palette.sass";
+		const text = [
+			'@use "palette.sass" as *',
+			"$tone: #123456",
+			".card",
+			"  color: $tone",
+			"  $tone: #abcdef",
+			"  .label",
+			"    color: $tone",
+			"  background: $theme",
+			".footer",
+			"  color: $tone",
+		].join("\n");
+		const source = memorySource({ [main]: text, [palette]: "$theme: #fedcba" });
+		source.list = async () => ({ uris: [main], truncated: false });
+		const index = new WorkspaceVariableIndex(source, OPTIONS);
+		await index.build();
+		const lookup = (name: string, atOffset: number) =>
+			lookupVariable(name, { fromUri: main, atOffset }, index.symbols());
+		expect(lookup("$tone", text.indexOf("color: $tone"))).toMatchObject({
+			rawValue: "#123456",
+		});
+		expect(lookup("$tone", text.indexOf("color: $tone", text.indexOf(".label")))).toMatchObject(
+			{ rawValue: "#abcdef" }
+		);
+		expect(lookup("$tone", text.lastIndexOf("color: $tone"))).toMatchObject({
+			rawValue: "#123456",
+		});
+		expect(lookup("$theme", text.indexOf("background: $theme"))).toMatchObject({
+			sourceUri: palette,
+			rawValue: "#fedcba",
+		});
+	});
+
 	it("未经 @import 的文件, 其 :root 定义可被别的文件引用解析", async () => {
 		// globals.css 与 tokens.css 之间没有任何 CSS 层面的关联 —— 现实中它们由 JS 侧 import 合并。
 		const source = memorySource({

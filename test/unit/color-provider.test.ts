@@ -48,6 +48,7 @@ vi.mock("vscode", () => ({
 
 import * as vscode from "vscode";
 
+import { collectStylesheet } from "../../src/adapters/variable-definitions.js";
 import { emptySymbols } from "../../src/adapters/variable-resolver.js";
 import type { RuntimeConfiguration } from "../../src/configuration/load.js";
 import { ColorSwatchProvider } from "../../src/features/picker/color-provider.js";
@@ -96,6 +97,44 @@ describe("色块提供器", () => {
 	beforeEach(() => {
 		vi.mocked(vscode.commands.executeCommand).mockReset().mockResolvedValue([]);
 		vi.mocked(vscode.languages.registerColorProvider).mockClear();
+	});
+
+	it("文档索引按配置扫描 Sass 的缩进注释, 保留注释后的有效变量引用", async () => {
+		const text = [
+			"$tone: #123456",
+			"// silent note",
+			"  color: $tone",
+			"/* loud note",
+			"  color: $tone",
+			".card",
+			"  color: $tone",
+		].join("\n");
+		const { document, state } = mockDocument(text, "/a/theme.sass");
+		state.languageId = "sass";
+		const { definitions } = collectStylesheet({
+			uri: document.uri.toString(),
+			languageId: "sass",
+			getText: () => text,
+		});
+		let scanComments = false;
+		const manager = new DocumentIndexManager(
+			() => ({ ...CONFIG, variablesResolve: true, scanComments }),
+			logger,
+			() => ({ ...emptySymbols(), definitions: new Map([["$tone", definitions]]) })
+		);
+		try {
+			const references = async () =>
+				(await manager.ensure(document))?.matches.filter(
+					match => match.resolvedVia?.variable === "$tone"
+				);
+			expect((await references())?.map(match => match.range.start)).toEqual([
+				text.lastIndexOf("$tone"),
+			]);
+			scanComments = true;
+			expect(await references()).toHaveLength(3);
+		} finally {
+			manager.dispose();
+		}
 	});
 
 	it("只注册适用文档, 文件隐身和关闭时解除注册", () => {

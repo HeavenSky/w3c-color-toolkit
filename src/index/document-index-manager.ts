@@ -7,6 +7,7 @@
  */
 import * as vscode from "vscode";
 
+import { indentedSassCommentRanges } from "../adapters/indented-sass.js";
 import { lookupVariable, toVariableValue } from "../adapters/variable-resolver.js";
 import type { VariableSymbols } from "../adapters/types.js";
 import {
@@ -219,7 +220,13 @@ export class DocumentIndexManager implements vscode.Disposable {
 						return this.colorProfileFallback(document, symbols, config, digest, name);
 					},
 				});
-				const work = scanTextWork(document.getText(), options);
+				const text = document.getText();
+				const work = scanTextWork(
+					text,
+					document.languageId === "sass"
+						? { ...options, commentRanges: indentedSassCommentRanges(text) }
+						: options
+				);
 				let deadline = performance.now() + SCAN_SLICE_MS;
 				for (;;) {
 					const step = work.next();

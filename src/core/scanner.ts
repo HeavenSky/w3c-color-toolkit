@@ -60,6 +60,8 @@ export interface ScanOptions extends ParseOptions {
 	readonly scanComments: boolean;
 	readonly scanStrings: boolean;
 	readonly lineComments?: boolean;
+	/** 方言解析器识别的注释范围, 按源位置排序且互不重叠。 */
+	readonly commentRanges?: readonly ColorRange[];
 	/** 超过该数量后停止扫描, 由调用方决定如何提示。 */
 	readonly maxMatches: number;
 	/**
@@ -699,7 +701,11 @@ function* tokenBatches(
 	let work = 0;
 	let expressionStart = 0;
 	let skipping = false;
-	for (const token of scanTokens(text, extras !== undefined && options.lineComments === true)) {
+	for (const token of scanTokens(
+		text,
+		extras !== undefined && options.lineComments === true,
+		extras === undefined ? undefined : options.commentRanges
+	)) {
 		const type = token[0];
 		if (extras) {
 			const extra = extraSegment(token, options);

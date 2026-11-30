@@ -32,6 +32,7 @@ import * as vscode from "vscode";
 import type { RuntimeConfiguration } from "../../src/configuration/load.js";
 import type { ColorMatch } from "../../src/core/types.js";
 import { ConvertController } from "../../src/features/convert/convert-controller.js";
+import { writableMatchCheck } from "../../src/features/convert/writable-match.js";
 import type { DocumentIndexManager } from "../../src/index/document-index-manager.js";
 import type { Logger } from "../../src/logging/output-channel.js";
 
@@ -136,6 +137,21 @@ function colorMatch(): ColorMatch {
 		diagnostics: [],
 	};
 }
+
+it.each([
+	["sass", ".red\n  color: color-mix(in srgb, #ff8800, /* #ff8800 */ blue)"],
+	["scss", ".red { color: #ff8800; // color: #ff8800\n}"],
+	["css", ".red { color: #ff8800; /* color: #ff8800 */ }"],
+])("%s 只允许在声明值中写入, 保护选择器和注释范围", (language, text) => {
+	const allows = writableMatchCheck(text, language);
+	const colorAt = (start: number) => ({
+		...colorMatch(),
+		range: { start, end: start + "#ff8800".length },
+	});
+	expect(allows(colorAt(text.indexOf("#ff8800")))).toBe(true);
+	expect(allows(colorAt(text.lastIndexOf("#ff8800")))).toBe(false);
+	expect(allows({ ...colorMatch(), raw: "red", range: { start: 1, end: 4 } })).toBe(false);
+});
 
 function controllerWith(
 	manager: DocumentIndexManager,

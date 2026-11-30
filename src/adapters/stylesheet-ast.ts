@@ -8,7 +8,7 @@
  *   不再毒化真定义;
  * - `--a: /* x *\/ #ff8800` 的 `decl.value` 已经是 `#ff8800` —— 值里的注释由 PostCSS 剥离。
  *
- * 方言差异同样由语法包吸收, 本文件只做归一化:
+ * 方言差异由语法包吸收, 缩进 Sass 单独使用 Lezer 保留源码范围:
  * - SCSS 的 `$a: v !default` 是普通 Declaration, 值尾部的 `!default` / `!global` 在这里剥掉;
  * - Less 的 `@a: v` 是 `variable === true` 的 AtRule, 在这里翻译成 `@a` 声明;
  * - Stylus 不解析变量 (方案 D3), 因此没有对应语法包。
@@ -26,6 +26,7 @@ import postcss, {
 import { parse as parseLess } from "postcss-less";
 import { parse as parseScss } from "postcss-scss";
 
+import { readIndentedSass } from "./indented-sass.js";
 import type { TextDocumentLike } from "./types.js";
 
 /** 声明所在的一层容器。 */
@@ -36,7 +37,7 @@ export type StyleAncestor =
 export interface StyleDeclaration {
 	/** 含前缀的名字: `--brand`、`$brand`、`@brand`, 或普通属性名如 `fallback`。 */
 	readonly prop: string;
-	/** 值; 已 trim, 注释由 PostCSS 剥离, SCSS 的 `!default` / `!global` 已去掉。 */
+	/** 去除注释和 Sass 赋值标志后的值。 */
 	readonly value: string;
 	readonly defaultAssignment?: boolean;
 	/** 由外到内的祖先链; 顶层声明为空数组。 */
@@ -58,6 +59,8 @@ export interface StylesheetFacts {
 	readonly declarations: readonly StyleDeclaration[];
 	/** `@import` / `@use` / `@forward` 的 specifier, 已去引号。 */
 	readonly imports: readonly string[];
+	/** 缩进 Sass 的注释原文范围。 */
+	readonly commentRanges?: readonly StyleScope[];
 	/** 解析失败 (语法错误); 此时其余字段为空, 调用方按"该文件不贡献事实"处理。 */
 	readonly failed: boolean;
 	readonly errorMessage?: string;
@@ -153,10 +156,7 @@ function scopeOf(node: ChildNode): StyleScope | undefined {
 /** 按语言选语法包; 未知语言按标准 CSS 处理。 */
 function syntaxFor(languageId: string): { parse: (css: string) => Root } {
 	switch (languageId) {
-		// `sass` 的缩进语法没有 PostCSS 官方语法包; 沿用 scss 语法, 缩进写法会解析失败并按
-		// 「解析失败即不贡献事实」降级 —— 与改造前"正则也认不出缩进语法"的能力持平。
 		case "scss":
-		case "sass":
 			return { parse: css => parseScss(css) };
 		case "less":
 			return { parse: css => parseLess(css) };
@@ -173,6 +173,7 @@ function syntaxFor(languageId: string): { parse: (css: string) => Root } {
 export function readStylesheet(document: TextDocumentLike): StylesheetFacts {
 	let root: Root;
 	try {
+		if (document.languageId === "sass") return readIndentedSass(document.getText());
 		root = syntaxFor(document.languageId).parse(document.getText());
 	} catch (error) {
 		return {
@@ -190,8 +191,7 @@ export function readStylesheet(document: TextDocumentLike): StylesheetFacts {
 		if (node.type === "decl") {
 			const offset = node.source?.start?.offset;
 			const assignment =
-				node.prop.startsWith("$") &&
-				(document.languageId === "scss" || document.languageId === "sass")
+				node.prop.startsWith("$") && document.languageId === "scss"
 					? scssValue(node.value)
 					: { value: node.value.trim() };
 			const valueStart =

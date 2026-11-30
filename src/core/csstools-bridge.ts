@@ -42,7 +42,7 @@ import {
 } from "@csstools/css-tokenizer";
 
 import { buildResolved, isKnownCssSpace } from "./colorjs-bridge.js";
-import type { ResolvedColor, SpecLevel } from "./types.js";
+import type { ColorRange, ResolvedColor, SpecLevel } from "./types.js";
 
 export { isFunctionNode, isSimpleBlockNode, isTokenNode };
 export type { ComponentValue };
@@ -51,9 +51,28 @@ export function tokenizeCss(css: string): CSSToken[] {
 	return tokenize({ css });
 }
 
-export function* scanTokens(css: string, lineComments: boolean): Generator<CSSToken> {
-	let base = 0;
-	let stream = tokenizer({ css });
+export function* scanTokens(
+	css: string,
+	lineComments: boolean,
+	comments?: readonly ColorRange[]
+): Generator<CSSToken> {
+	let position = 0;
+	for (const { start, end } of comments ?? []) {
+		yield* scanTokenRange(css, lineComments, position, start);
+		yield [TokenType.Comment, css.slice(start, end), start, end - 1, undefined];
+		position = end;
+	}
+	yield* scanTokenRange(css, lineComments, position, css.length);
+}
+
+function* scanTokenRange(
+	css: string,
+	lineComments: boolean,
+	from: number,
+	to: number
+): Generator<CSSToken> {
+	let base = from;
+	let stream = tokenizer({ css: css.slice(base, to) });
 	while (!stream.endOfFile()) {
 		const token = stream.nextToken();
 		if (token[0] === "EOF-token") break;
@@ -61,10 +80,10 @@ export function* scanTokens(css: string, lineComments: boolean): Generator<CSSTo
 		if (lineComments && token[0] === "delim-token" && css.startsWith("//", start)) {
 			const nextLine = /[\r\n\f]/g;
 			nextLine.lastIndex = start + 2;
-			const end = nextLine.exec(css)?.index ?? css.length;
+			const end = Math.min(nextLine.exec(css)?.index ?? to, to);
 			yield [TokenType.Comment, css.slice(start, end), start, end - 1, undefined];
 			base = end;
-			stream = tokenizer({ css: css.slice(base) });
+			stream = tokenizer({ css: css.slice(base, to) });
 			continue;
 		}
 		token[2] = start;
